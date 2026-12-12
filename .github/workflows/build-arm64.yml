@@ -33,6 +33,11 @@ jobs:
       - uses: ./.github/actions/static-libraries
         with:
           target: linux-arm64
+      - name: Fix missing fallback constants on non-windows
+        run: |
+          if ! grep -rq 'fallbackAccountLocale =' internal/aistudio/; then
+            printf 'package aistudio\n\nconst (\n\tfallbackAccountLocale   = "en-US"\n\tfallbackAccountTimezone = "UTC"\n)\n' > internal/aistudio/local_defaults_fallback.go
+          fi
       - name: Build Linux ARM64 Static Binary
         env:
           GOOS: linux
