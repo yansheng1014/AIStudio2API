@@ -1,0 +1,52 @@
+name: Build Linux ARM64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  build-linux-arm64:
+    runs-on: ubuntu-24.04
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build Frontend
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: ./.github/actions/static-libraries
+        with:
+          target: linux-arm64
+      - name: Build Linux ARM64 Static Binary
+        env:
+          GOOS: linux
+          GOARCH: arm64
+          CC: zig cc -target aarch64-linux-musl
+          CXX: zig c++ -target aarch64-linux-musl
+        run: |
+          mkdir -p dist
+          go build -mod=readonly -trimpath -tags netgo,osusergo \
+            -ldflags="-s -w -linkmode external -extldflags '-static -Wl,--strip-all -Wl,--gc-sections' -X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.3.15-uncut.1" \
+            -o dist/aistudio2api ./cmd/aistudio2api
+          ls -lh dist/aistudio2api
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aistudio2api-linux-arm64
+          path: dist/aistudio2api
+          retention-days: 7
