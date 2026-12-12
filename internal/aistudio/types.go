@@ -448,6 +448,8 @@ type GenerateRequest struct {
 	Environment *AgentEnvironment `json:"environment,omitempty"`
 	// PreviousInteractionID 是上一轮 agent 后台任务的上游 interaction ID，有值时只发送上一模型轮之后的输入
 	PreviousInteractionID string `json:"previous_interaction_id,omitempty"`
+	// AntiCensor 内部标记：请求使用 -uncut 抗审查包装
+	AntiCensor bool `json:"-"`
 	// ImageRoute 内部标记：图像生成模型（由模型目录能力推导）
 	ImageRoute bool `json:"-"`
 	// Unary 标记单次非流式请求（在 Build 代理中使用 ProxyUnaryCall）

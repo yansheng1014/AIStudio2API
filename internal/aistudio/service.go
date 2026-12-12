@@ -999,6 +999,10 @@ func (s *PooledService) ValidateGenerateRequest(request GenerateRequest) error {
 	if modelID == "" {
 		return fmt.Errorf("%w: GenerateContent model 不能为空", ErrInvalidArgument)
 	}
+	if baseModel, ok := ResolveAntiCensorModel(modelID); ok {
+		modelID = baseModel
+		request.Model = baseModel
+	}
 	opts := s.requestOptions()
 	request.System, request.Contents = normalizeTurns(request.System, request.Contents, shouldRewriteAssistantTail(modelID, opts.ContinuationRewrite), opts.ContinuationPrompt)
 	if len(request.Contents) == 0 {
@@ -1035,6 +1039,9 @@ func (s *PooledService) Generate(ctx context.Context, request GenerateRequest) (
 	if modelID == "" {
 		return nil, fmt.Errorf("%w: GenerateContent model 不能为空", ErrInvalidArgument)
 	}
+	if baseModel, ok := ResolveAntiCensorModel(modelID); ok {
+		modelID = baseModel
+	}
 	opts := s.requestOptions()
 	request.System, request.Contents = s.generateTurnsWith(request, opts)
 	if len(request.Contents) == 0 {
@@ -1051,7 +1058,10 @@ func (s *PooledService) Generate(ctx context.Context, request GenerateRequest) (
 		AccountID:  strings.TrimSpace(request.AccountID),
 		ResourceID: resourceID,
 	}
-	if RequestNeedsBuild(request) || request.Unary && opts.BuildNativeNonstream {
+	if request.AntiCensor {
+		selection.PlaygroundOnly = true
+	}
+	if !request.AntiCensor && (RequestNeedsBuild(request) || request.Unary && opts.BuildNativeNonstream) {
 		selection.PreferredChannel = ChannelBuild
 	}
 	pinned := selection.AccountID != "" || selection.ResourceID != ""

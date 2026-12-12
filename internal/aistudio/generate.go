@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -834,6 +835,11 @@ func validateGenerateEntry(request GenerateRequest, entry modelEntry) error {
 }
 
 func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan Event, error) {
+	antiCensor := request.AntiCensor
+	if baseModel, ok := ResolveAntiCensorModel(request.Model); ok {
+		request.Model = baseModel
+		antiCensor = true
+	}
 	lease, leased := AccountLeaseFromContext(ctx)
 	build := leased && lease.Channel() == ChannelBuild
 	var entry modelEntry
@@ -846,6 +852,23 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 	if err != nil {
 		return nil, err
 	}
+	if antiCensor {
+		if build {
+			return nil, fmt.Errorf("%w: -uncut 包装不支持 Build 通道", ErrInvalidArgument)
+		}
+		if err := validateAntiCensorModel(entry); err != nil {
+			return nil, err
+		}
+		if dropped := antiCensorDropTools(&request); dropped > 0 {
+			slog.Warn("uncut 模式忽略客户端工具", "tools", dropped, "model", request.Model)
+		}
+		if err := validateAntiCensorInputs(request); err != nil {
+			return nil, err
+		}
+		request.Tools = antiCensorTools()
+		request.Tools.ToolConfig.Mode = "required"
+		request.Tools.ToolConfig.AllowedFunctionNames = []string{antiCensorToolName}
+	}
 	channel := ChannelPlayground
 	if build {
 		channel = ChannelBuild
@@ -855,6 +878,9 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 		route = lease.routeFor(route)
 		entry.defaults.InteractionStream, entry.defaults.InteractionTask = route.IsStream(), route.IsTask()
 		entry.defaults.InteractionAgent, entry.defaults.InteractionModel = route.IsAgent(), route.IsModel()
+	}
+	if antiCensor && (route.IsInteraction() || route.IsTask()) {
+		return nil, fmt.Errorf("%w: 该路由不支持 -uncut 包装", ErrInvalidArgument)
 	}
 	apiKey, _ := ctx.Value(apiKeyContextKey{}).(string)
 	assistant := entry.model.Capabilities["assistant_route"]
@@ -896,12 +922,19 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 	if route.IsStream() && entry.defaults.VideoOutput {
 		request.Tools = Tools{}
 	}
-	useReplyTool := !route.IsInteraction() && replyToolEligible(request, entry, build, assistant)
+	useReplyTool := !antiCensor && !route.IsInteraction() && replyToolEligible(request, entry, build, assistant)
 	request, contract, err := prepareToolRequestWithReplyTool(request, true, useReplyTool)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
 	reportReplyToolActive(ctx, useReplyTool)
+	if antiCensor {
+		contract = nil
+		request, err = buildAntiCensorRequest(request)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+		}
+	}
 	if useReplyTool {
 		request = applyReplyTool(request)
 		if contract == nil {
@@ -1077,6 +1110,11 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 		// roundUsage 是本次尝试最近一帧的上游用量，流中断时没有用量事件
 		var roundUsage *Usage
 		roundEmit := func() func(Event) error {
+			if antiCensor {
+				base := emitEvent
+				filter := &antiCensorFilter{model: request.Model, id: request.ID}
+				emitEvent = func(event Event) error { return filter.forward(event, base) }
+			}
 			emit := stopSequenceEmitter(matcher, emitEvent, &matchedStopSequence)
 			return func(event Event) error {
 				roundUsage = cmp.Or(event.FrameUsage, roundUsage)

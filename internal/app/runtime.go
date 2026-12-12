@@ -1333,6 +1333,7 @@ func (service *trackedService) retryModelCatalogs(ctx context.Context, startedAt
 	var patrol sync.WaitGroup
 	defer patrol.Wait()
 	patrol.Go(func() { service.patrolAccountStates(ctx, startedAt) })
+	patrol.Go(func() { service.startMemoryCleanup(ctx) })
 	service.reclaimExpiredResources(ctx)
 	ticker := time.NewTicker(modelCatalogRetryInterval)
 	defer ticker.Stop()
@@ -2440,7 +2441,12 @@ func (service *trackedService) Generate(ctx context.Context, request aistudio.Ge
 	generationStartedAt := time.Now()
 	model, config, suffixErr := aistudio.ApplyModelSuffix(service.mappedModel(request.Model), request.Config)
 	request.Model, request.Config = model, config
-	api.SetAccessLogTarget(ctx, request.Model, "")
+	targetModel := request.Model
+	if baseModel, ok := aistudio.ResolveAntiCensorModel(request.Model); ok {
+		request.Model = baseModel
+		request.AntiCensor = true
+	}
+	api.SetAccessLogTarget(ctx, targetModel, "")
 	api.SetAccessLogGenerationConfig(ctx, request.Config)
 	api.SetAccessLogGenerationInput(ctx, request)
 	api.StartAccessLog(ctx)
