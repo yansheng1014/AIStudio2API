@@ -24,6 +24,14 @@
 
 </div>
 
+> **本仓库为 [Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API) 的个人增强分支（当前版本 `v0.4.0-uncut.4`，基于上游 `v0.4.0`）**
+>
+> 在完整保留上游 v0.4.0 全部功能的基础上，新增并深度优化了以下能力（详情见 [FORK.md](FORK.md) 与 [CHANGELOG-fork.md](CHANGELOG-fork.md)）：
+> - **`-uncut` 抗截断与低延迟分段流式**（[docs/uncut.md](docs/uncut.md)）：自动为所有支持函数调用的对话模型生成 `-uncut` 别名（兼容 `防外审截断-` 前缀），支持 `model-uncut(effort)` 与 `model(effort)-uncut` 思考强度后缀；采用短块并行工具调用（~60–120 字/块）实时吐字、`more=true` 自动续接、最近 3 轮历史均匀拆块防退化、纯文本 fallback 提前流式放行，并**支持用户轮上传图片、PDF、文档与音视频附件**。
+> - **思考强度与稳定性修复**：修复仅支持 `ThinkingBudget` 模型（如 Gemini 2.5 系列）下 `reasoning_effort` 不生效、`-uncut` 混入旧 `turnToken`、尾帧异常中断及 `CountTokens` 不可用等问题。
+> - **智能内存清理**（[docs/smart-cleanup.md](docs/smart-cleanup.md)）：监控 Go 堆与 cgroup 内存水位，空闲时自动触发 GC/FreeOSMemory 并回收常驻浏览器 Worker 内存。
+> - **Linux ARM64 静态构建**：提供 [`.github/workflows/build-arm64.yml`](.github/workflows/build-arm64.yml)，支持通过 GitHub Actions 一键编译静态 ARM64 二进制与单元测试程序。
+
 <table>
   <tr>
     <td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/accounts-dark.webp"><img src="docs/images/accounts-light.webp" alt="账户"></picture><br><b>账户</b><br>权益与状态</td>

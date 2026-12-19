@@ -1,30 +1,45 @@
-# AIStudio2API —— 个人分支（v0.3.15 + 抗截断 + 智能清理）
+# AIStudio2API —— 个人增强分支（v0.4.0-uncut.4）
 
-本仓库是 [Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API) 的个人分支，当前基线 **v0.3.15**，并保留此前验证过的自定义特性。
+本仓库是 [Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API) 的个人增强分支，基于上游 **v0.4.0** 构建，集成了 `-uncut` 抗截断低延迟流式包装、多模态文件上传支持、思考强度修复、智能内存治理与 Linux ARM64 静态构建工作流。
 
-不包含任何账号、Cookie、API Key、服务器地址、域名、代理节点或密钥。
+本仓库不包含任何账号、Cookie、API Key、服务器地址、域名、代理节点或密钥。
 
-## 特性
+## 核心增强特性
 
-### 1. `-uncut` 抗截断（防外审截断）
+### 1. `-uncut` 抗截断与低延迟分段流式（[docs/uncut.md](docs/uncut.md)）
 
-把对话改写成单工具调用链，模型把完整回答写进 `emit_complete_response(display_stream)`，服务端再还原正文。
+把对话整体改写成单工具调用链，让模型将完整正文写入 `emit_complete_response(display_stream, more)`，服务端实时解包还原为标准正文流。
 
-- 触发：模型名后缀 `-uncut`（兼容 `防外审截断-` 前缀），可叠加思考档位，如 `gemini-3.8-flash-uncut(high)`
-- 四协议自动生效：OpenAI Chat/Responses、Anthropic Messages、Gemini generateContent/streamGenerateContent
-- 包装模式下客户端 tools 自动隐藏、上游 reply tool 关闭；日志 `uncut 包装完成` 含 `tool_chars/plain_chars/fallback/finish_reason`
-- 限制：纯文本轮次；图片/工具/Build 通道不支持；上游硬策略拦截无法绕过
+- **模型触发与思考后缀**：
+  - 自动为所有支持函数调用的对话模型暴露 `-uncut` 别名（兼容 `防外审截断-` 前缀），如 `gemini-3.1-pro-preview-uncut`、`gemini-3.8-flash-uncut`。
+  - 同时支持 `model-uncut(effort)` 与 `model(effort)-uncut` 两种思考强度后缀写法（如 `gemini-3.1-pro-preview-uncut(high)`、`gemini-3.1-pro-preview(high)-uncut`）。
+  - 四协议自动生效：OpenAI Chat / Responses、Anthropic Messages、Gemini `generateContent` / `streamGenerateContent` / `countTokens`。
+- **低延迟分段流式与自动续接**：
+  - 指令引导模型在单回合内将回复拆分为多个短小并行调用（约 `60–120` 字 / `1–2` 句话），每收到一个 `emit_complete_response` 立即原样下发 `EventText`，不再等到整篇结束。
+  - 若模型在某块设 `more=true` 提前结束回合，服务端自动回传 `functionResponse` 无感续接（最多 8 轮）。
+  - 对最近 3 轮较长的历史 `assistant` 回复自动按句/段均匀拆块为并行调用示范（最多 40 块，超长文本动态均匀放大块长），彻底解决长对话退化回单次整篇输出或尾块卡顿的问题。
+  - 若模型偶发退化为直接输出纯文本（`fallback=true`），超过 120 字节即提前切换实时流式放行，不再死等 `EventFinish` 一次性刷屏。
+- **支持文件与多模态附件上传**：
+  - 支持在 `-uncut` 对话的用户轮上传图片、PDF、文档、音频与视频附件（随同轮 `functionResponse` 一并送往上游）。
+- **稳定性保护**：
+  - 禁用 `-uncut` 下的 `turn_store` 历史令牌恢复，避免同对话从普通模型切到 `-uncut` 时混入旧 `turnToken` 或因历史 `Thought` 块报错。
+  - 修复已输出正文的 `-uncut` 请求在遇到尾帧中断/策略终态时的优雅收尾逻辑。
+  - 包装模式下自动隐藏客户端工具、关闭上游 reply tool；日志 `uncut 包装完成` 输出 `tool_calls / tool_chars / continuations / plain_chars / fallback / output_tokens / thinking_tokens / finish_reason`。
 
-实现：`internal/aistudio/anticensor.go`、`anticensor_test.go`、`internal/api/anticensor.go`，及 generate/service/types/runtime/api 挂接。
+核心实现：`internal/aistudio/anticensor.go`、`internal/aistudio/anticensor_test.go`、`internal/api/anticensor.go` 及 `generate.go` / `service.go` / `runtime.go` 集成。
 
-### 2. 智能清理（内存治理）
+### 2. 思考强度选择修复
 
-- Go 堆超阈值：`runtime.GC + debug.FreeOSMemory`
-- 服务 cgroup 内存超高水位且 Worker 空闲：关闭空闲 Worker 释放浏览器内存（下次请求冷启动）
-- 超过紧急水位：同样动作，WARN
-- 只有空闲 ≥ `CLEANUP_IDLE_SECONDS` 且无活动请求才处理；两次动作最小间隔 `CLEANUP_ACTION_GAP_SECONDS`
+- 修复仅支持 `ThinkingBudget`（不支持 `ThinkingLevel`）的模型（如 Gemini 2.5 系列及其 `-uncut` 别名）设置 `reasoning_effort` 时仅处理 `none`、忽略 `minimal / low / medium / high / xhigh / max` 的缺陷，统一映射为对应 token 预算（`0 / 512 / 1024 / 8192 / 16384 / 24576`）。
 
-配置从进程环境或工作目录 `.env` 读取：
+### 3. 智能清理（内存治理，[docs/smart-cleanup.md](docs/smart-cleanup.md)）
+
+- Go 堆超阈值：`runtime.GC + debug.FreeOSMemory`（毫秒级回收）。
+- 服务 cgroup 内存超 `CLEANUP_MEMORY_HIGH_MB` 且 Worker 空闲：关闭空闲常驻 Worker 释放浏览器进程内存（下次请求自动冷启动）。
+- 达到 `CLEANUP_MEMORY_CRITICAL_MB`：同样执行回收并输出 `WARN` 日志。
+- 安全约束：仅在空闲 ≥ `CLEANUP_IDLE_SECONDS` 且无活动请求/租约时触发，两次动作最小间隔 `CLEANUP_ACTION_GAP_SECONDS`。
+
+配置（从进程环境变量或工作目录 `.env` 读取）：
 
 ```ini
 CLEANUP_ENABLED=true
@@ -36,27 +51,35 @@ CLEANUP_ACTION_GAP_SECONDS=600
 CLEANUP_GO_HEAP_MB=128
 ```
 
-### 3. v0.3.15 上游更新（已合入）
+### 4. 上游 v0.4.0 基线能力
 
-- 换号间隔 / 额度换号上限、模型可用账户等新设置；大量设置改为下一次请求生效
-- gemini-4 账户迁移到 Interactions 后不再 400；长回复经 reply tool 分段交付
-- Firefox 内核浏览器导入、Camoufox 空闲重载修复、版本检查走 Release/atom
-- 依赖更新：Go 1.27.3、SpiderMonkey v158.0.1-aistudio2api.2、libwebp v1.6.0-aistudio2api.1
+- 多账户共用浏览器与引擎，显著降低多账户内存占用
+- 完整支持 Nano Banana 3、TTS、音频转录模型与实时模型目录
+- 依赖基线升级：Go `1.27.4`、SpiderMonkey `v159.0-aistudio2api.7`、libwebp `v1.6.0-aistudio2api.1`
 
-## 构建
+## 构建方式
+
+### 方式一：GitHub Actions（推荐，Linux ARM64 静态二进制）
+
+仓库内置 [`.github/workflows/build-arm64.yml`](.github/workflows/build-arm64.yml)，可在 Actions 页面手动触发 `Build Linux ARM64`（`workflow_dispatch`），自动构建静态链接的 `aistudio2api` 与单元测试二进制 `aistudio.test`。
+
+### 方式二：本地源码构建
 
 ```bash
-export SPIDERMONKEY_DIR=/path/to/spidermonkey-v158.0.1-aistudio2api.2
+export SPIDERMONKEY_DIR=/path/to/spidermonkey-v159.0-aistudio2api.7
 export LIBWEBP_DIR=/path/to/libwebp-v1.6.0-aistudio2api.1
 export CGO_CPPFLAGS="-I$SPIDERMONKEY_DIR/include -I$LIBWEBP_DIR/include"
 export CGO_CXXFLAGS="$CGO_CPPFLAGS"
 export CGO_LDFLAGS="-L$SPIDERMONKEY_DIR/lib -L$LIBWEBP_DIR/lib"
 npm ci --prefix web && npm run build --prefix web
-go build -trimpath -ldflags "-X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.3.15-uncut.1" -o aistudio2api ./cmd/aistudio2api
+go build -trimpath -ldflags "-X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.0-uncut.4" -o aistudio2api ./cmd/aistudio2api
 ```
 
-Linux 用 gcc 时请选 SpiderMonkey 的 `linux-amd64-gnu` 包；Zig/clang 构建选通用包。
+Linux 使用 Zig 构建静态二进制可参考 `README.md` 或 `.github/workflows/build-arm64.yml`。
 
-## 免责声明
+## 相关文档
 
-与上游作者无关，仅供学习研究；抗截断会绕过上游内容审查，可能违反服务条款并提高账号风险，请自行评估，勿用于违法用途或对外服务。
+- [CHANGELOG-fork.md](CHANGELOG-fork.md)：分支完整更新记录
+- [docs/uncut.md](docs/uncut.md)：`-uncut` 抗截断与分段流式详细说明
+- [docs/smart-cleanup.md](docs/smart-cleanup.md)：智能内存清理策略与调参建议
+- [docs/debugging.md](docs/debugging.md)：构建、思考档位与排障笔记

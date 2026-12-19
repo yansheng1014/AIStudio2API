@@ -1,16 +1,35 @@
 # Fork 变更记录
 
+## v0.4.0-uncut.4（2026-12-19）
+
+- **新增 `-uncut` 文件与多模态附件上传支持**：放开用户轮 `InlineData / File / Upload / ExternalMedia` 限制，随同轮 `functionResponse` 一并发送；修正 `antiCensorWithReminder` 定位最后一个 `FunctionResult` 追加提醒。
+- **修复预算型模型思考强度失效**：为仅支持 `ThinkingBudget`（不支持 `ThinkingLevel`）的模型映射完整 `reasoning_effort` 档位（`none / minimal / low / medium / high / xhigh / max`）。
+- **修复模型后缀顺序与 `CountTokens`**：`ResolveAntiCensorModel` 同时支持 `model-uncut(effort)` 与 `model(effort)-uncut`；`Generate` 与 `CountTokens` 统一先剥离 `-uncut` 再解析思考后缀。
+- **消除长对话尾块卡顿与 fallback 整篇憋字**：历史拆块上限提升至 `40` 并对超长回复动态均匀放大块长；纯文本 fallback 超过 `120` 字节时提前流式放行。
+- **修复状态串扰与尾帧异常恢复**：`-uncut` 禁用 `turn_store` 历史恢复并宽容跳过历史 `Thought`；修复 `calledFunction` 误判导致的尾帧异常报错；`antiCensorTools()` 保留 `ToolConfig`。
+- 补充完整单元测试并设为仓库 `main` 默认分支。
+
+## v0.4.0-uncut.3（2026-12-19）
+
+- 将 `-uncut` 单块流式粒度由 `200–500` 字缩小至 `~60–120` 字（1–2 句话），取消块间强制插入 `\n\n`，改为原样拼接。
+- 新增最近 3 轮历史 `assistant` 回复自动并行拆块示范（配对等量 `functionResponse`），防止多轮对话退化回单次整篇调用。
+
+## v0.4.0-uncut.2（2026-12-19）
+
+- 实现 `-uncut` 并行分段实时流式吐字与 `more=true` 自动续接（最多 8 轮），兼容 `default_api:` 前缀及 `more` 参数多种格式容错。
+- `.github/workflows/build-arm64.yml` 同步构建 `aistudio.test` 用于 ARM64 本机全量单测。
+
+## v0.4.0-uncut.1（2026-12-19）
+
+- 基线升级：上游 `v0.3.15` → `v0.4.0`（多账户共用浏览器与引擎、Nano Banana 3、转录模型等）。
+- 完整迁移并适配 `-uncut` 抗截断与智能内存清理到 v0.4.0 架构。
+- 构建依赖升级：Go `1.27.4`、SpiderMonkey `v159.0-aistudio2api.7`、libwebp `v1.6.0-aistudio2api.1`。
+
 ## v0.3.15-uncut.1（2026-11-28）
 
 - 基线升级：上游 v0.3.1 → v0.3.15
 - 保留并适配：`-uncut` 抗截断、智能清理
-- 适配点：
-  - Client.Generate 新增 interaction/task 路由检查，包装请求拒绝之
-  - 包装模式下关闭上游 reply tool（`useReplyTool=false`），避免与合成工具冲突
-  - 智能清理配置改为从进程环境或 `.env` 读取，不依赖新版配置热更新结构
-  - Worker 空闲判定使用账户池活动状态（常驻 Worker 自带 runtimeLease）
 - 新增：`docs/uncut.md`、`docs/smart-cleanup.md`、`docs/debugging.md`、`scripts/build-linux.sh`
-- 构建依赖：Go 1.27.3、SpiderMonkey v158.0.1-aistudio2api.2（gcc 用 linux-amd64-gnu）、libwebp v1.6.0-aistudio2api.1
 
 ## v0.3.1-uncut.5
 

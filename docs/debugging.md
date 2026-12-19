@@ -2,11 +2,11 @@
 
 ## 构建环境
 
-- Go 1.27+（源码 `go.mod` 要求 1.27）
-- Node.js 22.18+/24.11+ 与 npm，用于构建 `internal/webui/dist`（go:embed）
-- gcc / C++ 编译器
-- SpiderMonkey 静态库（Mag1cFall/firefox Releases，如 v152.0.4-aistudio2api.1）
-- libwebp 静态库（Mag1cFall/libwebp Releases，v0.3.1 起必需）
+- Go 1.27.4+（源码 `go.mod` 要求 1.27）
+- Node.js 22.18+/24.11+/26+ 与 npm，用于构建 `internal/webui/dist`（go:embed）
+- C/C++ 编译器（Linux 静态构建推荐使用 Zig 0.16）
+- SpiderMonkey 静态库（Mag1cFall/firefox Releases，如 `v159.0-aistudio2api.7`）
+- libwebp 静态库（Mag1cFall/libwebp Releases，`v1.6.0-aistudio2api.1`）
 
 ```bash
 export CGO_ENABLED=1
@@ -14,7 +14,7 @@ export CGO_CPPFLAGS="-I$SPIDERMONKEY_DIR/include -I$LIBWEBP_DIR/include"
 export CGO_CXXFLAGS="$CGO_CPPFLAGS"
 export CGO_LDFLAGS="-L$SPIDERMONKEY_DIR/lib -L$LIBWEBP_DIR/lib"
 npm ci --prefix web && npm run build --prefix web
-go build -trimpath -ldflags "-X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.3.15-uncut.1" -o aistudio2api ./cmd/aistudio2api
+go build -trimpath -ldflags "-X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.0-uncut.4" -o aistudio2api ./cmd/aistudio2api
 ```
 
 国内网络：
@@ -52,8 +52,8 @@ export GOSUMDB=off
 
 ## 抗截断调试
 
-- 看日志 `uncut 包装完成` 的 `tool_chars/plain_chars/fallback/finish_reason`
-- `fallback=true` 说明模型没有调用工具，正文仍走普通通道
+- 看日志 `uncut 包装完成` 的 `tool_calls / tool_chars / continuations / plain_chars / fallback / thinking_tokens / finish_reason`
+- `fallback=true` 说明模型没有调用工具，正文走纯文本通道（超过 120 字节会自动提前流式放行）
 - 长历史、敏感内容会降低模型服从度；可提高思考档、压缩历史、换模型
 - 小 `max_tokens` 可能被 thinking 吃光，导致空正文
 
@@ -69,4 +69,4 @@ export GOSUMDB=off
 - WebSocket 路径需要 `Upgrade`/`Connection` 头，否则管理页 403 或握手失败
 - 流式响应建议关闭代理缓冲（如 `X-Accel-Buffering: no`）
 --- debug note ---
-v0.3.15 构建依赖：Go 1.27.3、SpiderMonkey v158.0.1-aistudio2api.2（gcc 用 linux-amd64-gnu）、libwebp v1.6.0-aistudio2api.1。
+v0.4.0-uncut.4 构建依赖：Go 1.27.4、SpiderMonkey v159.0-aistudio2api.7、libwebp v1.6.0-aistudio2api.1。
