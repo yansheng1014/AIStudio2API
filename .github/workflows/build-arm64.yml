@@ -42,7 +42,7 @@ jobs:
         run: |
           mkdir -p dist
           go build -mod=readonly -trimpath -tags netgo,osusergo \
-            -ldflags="-s -w -linkmode external -extldflags '-static -Wl,--strip-all -Wl,--gc-sections' -X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.0-uncut.3" \
+            -ldflags="-s -w -linkmode external -extldflags '-static -Wl,--strip-all -Wl,--gc-sections' -X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.0-uncut.4" \
             -o dist/aistudio2api ./cmd/aistudio2api
           go test -c -mod=readonly -trimpath -tags netgo,osusergo \
             -ldflags="-linkmode external -extldflags '-static'" \

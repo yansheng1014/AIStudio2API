@@ -233,9 +233,10 @@ func resolveGenerationSettings(config GenerationConfig, defaults GenerationDefau
 		return settings, err
 	} else if ok {
 		thinkingLevel = parsed
-		if effort == "none" && !defaults.ThinkingLevel && defaults.ThinkingBudget && thinkingBudget == nil {
-			zero := int64(0)
-			thinkingBudget = &zero
+		if !defaults.ThinkingLevel && defaults.ThinkingBudget && thinkingBudget == nil {
+			if budget, mapped := thinkingBudgetForEffort(effort); mapped {
+				thinkingBudget = &budget
+			}
 		}
 	}
 	if hasReasoningEffort && defaults.ThinkingLevel {
@@ -460,6 +461,26 @@ func thinkingLevelForBudget(budget int64) int64 {
 		return 2
 	default:
 		return 3
+	}
+}
+
+// thinkingBudgetForEffort 把思考强度档位映射到仅支持 ThinkingBudget 模型的预算（token）
+func thinkingBudgetForEffort(effort string) (int64, bool) {
+	switch effort {
+	case "none":
+		return 0, true
+	case "minimal":
+		return 512, true
+	case "low":
+		return 1024, true
+	case "medium":
+		return 8192, true
+	case "high":
+		return 16384, true
+	case "xhigh", "extra_high", "max":
+		return 24576, true
+	default:
+		return 0, false
 	}
 }
 
@@ -897,7 +918,7 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 	if thinkingGuardEligible(request, entry) {
 		request = applyThinkingGuard(request, entry)
 	}
-	restoring := request.restoreModelTurns && !build && !assistant && !route.IsAgent()
+	restoring := request.restoreModelTurns && !antiCensor && !build && !assistant && !route.IsAgent()
 	if restoring && c.turns != nil {
 		var tip turnLink
 		request.Contents, request.turnToken, tip = c.turns.restore(apiKey, request.Contents)
@@ -1253,15 +1274,16 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 		// trailing 记录首轮已输出函数调用后出现的尾部错误或内容策略终态，此时按正常完成结束
 		// 回复工具自动续接轮中的错误与内容策略终态走下方流中错误路径返回
 		var trailing error
+		emittedFunction := calledFunction(output) || (acFilter != nil && acFilter.emittedTool)
 		switch {
 		case ctx.Err() != nil:
-		case err != nil && !replyContinued && calledFunction(output):
+		case err != nil && !replyContinued && emittedFunction:
 			trailing, err = err, nil
 			finish = &Event{Kind: EventFinish, FinishReason: "stop"}
 			if usage == nil {
 				usage = roundUsage
 			}
-		case finish != nil && !replyContinued && contentPolicyFinish(finish.FinishReason) && calledFunction(output):
+		case finish != nil && !replyContinued && contentPolicyFinish(finish.FinishReason) && emittedFunction:
 			trailing = &ContentPolicyError{Reason: finish.FinishReason, Message: finish.FinishMessage}
 			finish.FinishReason, finish.FinishMessage = "stop", ""
 		}

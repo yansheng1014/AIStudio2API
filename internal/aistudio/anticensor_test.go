@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestResolveAntiCensorModel(t *testing.T) {
@@ -15,6 +16,7 @@ func TestResolveAntiCensorModel(t *testing.T) {
 		{"gemini-3.8-flash-uncut", "gemini-3.8-flash", true},
 		{"models/gemini-3.8-flash-uncut", "models/gemini-3.8-flash", true},
 		{"gemini-3.8-flash-uncut(low)", "gemini-3.8-flash(low)", true},
+		{"gemini-3.1-pro-preview(high)-uncut", "gemini-3.1-pro-preview(high)", true},
 		{"防外审截断-gemini-3.8-flash", "gemini-3.8-flash", true},
 		{"防外审截断-gemini-3.8-flash(low)", "gemini-3.8-flash(low)", true},
 		{"gemini-3.8-flash", "gemini-3.8-flash", false},
@@ -148,8 +150,19 @@ func TestValidateAntiCensorInputs(t *testing.T) {
 		t.Errorf("request after dropping tools rejected: %v", err)
 	}
 	withImage := GenerateRequest{Contents: []Content{{Role: RoleUser, Parts: []Part{{InlineData: &Blob{MIME: "image/png"}}}}}}
-	if err := validateAntiCensorInputs(withImage); err == nil {
-		t.Error("image should be rejected")
+	if err := validateAntiCensorInputs(withImage); err != nil {
+		t.Errorf("user image attachment should be allowed: %v", err)
+	}
+	withThought := GenerateRequest{Contents: []Content{
+		{Role: RoleUser, Parts: []Part{{Text: "hi"}}},
+		{Role: RoleAssistant, Parts: []Part{{Thought: true, Text: "reasoning"}, {Text: "answer"}}},
+	}}
+	if err := validateAntiCensorInputs(withThought); err != nil {
+		t.Errorf("thought part should be tolerated: %v", err)
+	}
+	withFuncCall := GenerateRequest{Contents: []Content{{Role: RoleAssistant, Parts: []Part{{FunctionCall: &FunctionCall{Name: "f"}}}}}}
+	if err := validateAntiCensorInputs(withFuncCall); err == nil {
+		t.Error("historical function call should be rejected")
 	}
 }
 
@@ -224,14 +237,19 @@ func TestSplitAntiCensorHistory(t *testing.T) {
 		t.Fatalf("reconstructed cn mismatch")
 	}
 
-	// 超长文本受最大块数上限保护且不丢失内容
-	huge := strings.Repeat("A fairly long English sentence designed to test history chunking boundaries and cap limits. ", 40)
+	// 超长文本受最大块数上限保护且动态均匀拆块（不会把剩余几千字全塞进最后一块）
+	huge := strings.Repeat("A fairly long English sentence designed to test history chunking boundaries and cap limits. ", 80)
 	hugeChunks := splitAntiCensorHistory(huge)
-	if len(hugeChunks) != antiCensorHistoryMaxChunks {
-		t.Fatalf("huge chunks = %d, want %d", len(hugeChunks), antiCensorHistoryMaxChunks)
+	if len(hugeChunks) < 20 || len(hugeChunks) > antiCensorHistoryMaxChunks {
+		t.Fatalf("huge chunks = %d, want between 20 and %d", len(hugeChunks), antiCensorHistoryMaxChunks)
 	}
 	if strings.Join(hugeChunks, "") != huge {
 		t.Fatalf("reconstructed huge mismatch")
+	}
+	avgRunes := utf8.RuneCountInString(huge) / len(hugeChunks)
+	lastRunes := utf8.RuneCountInString(hugeChunks[len(hugeChunks)-1])
+	if lastRunes > avgRunes*2+60 {
+		t.Fatalf("tail chunk too large: last=%d runes, avg=%d runes", lastRunes, avgRunes)
 	}
 }
 
@@ -344,5 +362,93 @@ func TestAntiCensorContinuationResults(t *testing.T) {
 	}
 	if _, ok := antiCensorContinuationResults(partsEmpty); ok {
 		t.Error("empty display_stream should not continue")
+	}
+}
+
+func TestBuildAntiCensorRequestWithAttachments(t *testing.T) {
+	img := &Blob{MIME: "image/png", Data: []byte("pngdata")}
+	pdf := &FileRef{ID: "drive-file-1", MIME: "application/pdf"}
+	wrapped, err := buildAntiCensorRequest(GenerateRequest{
+		Model: "gemini-3.1-pro-preview",
+		Contents: []Content{
+			{Role: RoleUser, Parts: []Part{{InlineData: img}}},
+			{Role: RoleAssistant, Parts: []Part{{Thought: true, Text: "hidden"}, {Text: "收到图片"}}},
+			{Role: RoleUser, Parts: []Part{{Text: "分析这份PDF"}, {File: pdf}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 第一轮仅附件无文本：user_input 为 (attachment)，后跟图片 Part
+	turn2 := wrapped.Contents[2]
+	if len(turn2.Parts) != 2 || turn2.Parts[0].FunctionResult == nil || turn2.Parts[1].InlineData == nil {
+		t.Fatalf("first user turn parts = %+v", turn2.Parts)
+	}
+	if !strings.Contains(string(turn2.Parts[0].FunctionResult.Content), antiCensorAttachmentText) {
+		t.Errorf("attachment-only turn missing placeholder: %s", turn2.Parts[0].FunctionResult.Content)
+	}
+	// 最后一轮带文本+PDF：FunctionResult 附带 system-reminder，后跟 PDF Part
+	lastUser := wrapped.Contents[len(wrapped.Contents)-1]
+	if len(lastUser.Parts) != 2 || lastUser.Parts[0].FunctionResult == nil || lastUser.Parts[1].File == nil {
+		t.Fatalf("last user turn parts = %+v", lastUser.Parts)
+	}
+	resText := string(lastUser.Parts[0].FunctionResult.Content)
+	if !strings.Contains(resText, "分析这份PDF") || !strings.Contains(resText, "system-reminder") {
+		t.Errorf("last user FunctionResult = %s", resText)
+	}
+	if wrapped.Tools.ToolConfig.Mode != "required" {
+		t.Errorf("tool_config mode = %q, want required", wrapped.Tools.ToolConfig.Mode)
+	}
+}
+
+func TestAntiCensorFilterEarlyFallbackStreaming(t *testing.T) {
+	filter := &antiCensorFilter{}
+	var events []Event
+	send := func(event Event) error {
+		events = append(events, event)
+		return nil
+	}
+	// 超过 120 字节纯文本时应在 EventFinish 之前就流式放行
+	longPlain := strings.Repeat("这是一段模型未调用工具直接输出的纯文本流。", 4)
+	if err := filter.forward(Event{Kind: EventText, Part: Part{Text: longPlain}}, send); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Kind != EventText || events[0].Text != longPlain {
+		t.Fatalf("expected immediate fallback flush, got %+v", events)
+	}
+	// 后续纯文本应继续实时透传
+	if err := filter.forward(Event{Kind: EventText, Part: Part{Text: "后续片段"}}, send); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[1].Text != "后续片段" {
+		t.Fatalf("expected live streaming after fallback, got %+v", events)
+	}
+}
+
+func TestResolveGenerationSettingsBudgetEffort(t *testing.T) {
+	defaults := GenerationDefaults{
+		Thinking:       true,
+		ThinkingBudget: true,
+		ThinkingLevel:  false,
+	}
+	cases := []struct {
+		effort string
+		want   int64
+	}{
+		{"none", 0},
+		{"minimal", 512},
+		{"low", 1024},
+		{"medium", 8192},
+		{"high", 16384},
+		{"max", 24576},
+	}
+	for _, tc := range cases {
+		settings, err := resolveGenerationSettings(GenerationConfig{ReasoningEffort: tc.effort}, defaults)
+		if err != nil {
+			t.Fatalf("effort %q error: %v", tc.effort, err)
+		}
+		if settings.thinking == nil || settings.thinking.budget == nil || *settings.thinking.budget != tc.want {
+			t.Errorf("effort %q budget = %+v, want %d", tc.effort, settings.thinking, tc.want)
+		}
 	}
 }

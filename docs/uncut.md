@@ -56,9 +56,9 @@ uncut 包装完成 model=... request=... tool_chars=1132 plain_chars=0 fallback=
 
 ## 限制
 
-- 仅纯文本轮次（图片/音视频附件会被拒绝）
+- 支持用户轮次上传图片、PDF、文档与音视频附件（随同轮 `functionResponse` 一并送往上游）；不支持历史工具调用与代码执行记录
 - 不支持客户端工具与 Build 通道
-- 低思考档（low/minimal）不会输出思考摘要，但不影响正文
+- 支持 `model-uncut(effort)` 与 `model(effort)-uncut` 两种思考强度后缀写法；低思考档（low/minimal）不会输出思考摘要，但不影响正文
 - 「抗截断」只对「正文严、参数松」这一层有效；上游硬策略拦截无效
 --- uncut note ---
 v0.3.15 起包装请求会关闭上游 reply tool（useReplyTool=false），避免 reply tool 与合成工具冲突。

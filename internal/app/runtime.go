@@ -1794,7 +1794,11 @@ func (service *trackedService) observedDataRequestContext(
 
 // CountTokens 返回上游权威输入 token 数
 func (service *trackedService) CountTokens(ctx context.Context, request aistudio.TokenCountRequest) (aistudio.TokenCount, error) {
-	model, _, err := aistudio.ApplyModelSuffix(service.mappedModel(request.Model), aistudio.GenerationConfig{})
+	mapped := service.mappedModel(request.Model)
+	if baseModel, ok := aistudio.ResolveAntiCensorModel(mapped); ok {
+		mapped = baseModel
+	}
+	model, _, err := aistudio.ApplyModelSuffix(mapped, aistudio.GenerationConfig{})
 	if err != nil {
 		return aistudio.TokenCount{}, err
 	}
@@ -2439,13 +2443,14 @@ func requestInputBytes(request aistudio.GenerateRequest) int64 {
 // Generate 获取唯一账户并转发规范事件流
 func (service *trackedService) Generate(ctx context.Context, request aistudio.GenerateRequest) (<-chan aistudio.Event, error) {
 	generationStartedAt := time.Now()
-	model, config, suffixErr := aistudio.ApplyModelSuffix(service.mappedModel(request.Model), request.Config)
-	request.Model, request.Config = model, config
-	targetModel := request.Model
-	if baseModel, ok := aistudio.ResolveAntiCensorModel(request.Model); ok {
-		request.Model = baseModel
+	mapped := service.mappedModel(request.Model)
+	if baseModel, ok := aistudio.ResolveAntiCensorModel(mapped); ok {
+		mapped = baseModel
 		request.AntiCensor = true
 	}
+	model, config, suffixErr := aistudio.ApplyModelSuffix(mapped, request.Config)
+	request.Model, request.Config = model, config
+	targetModel := request.Model
 	api.SetAccessLogTarget(ctx, targetModel, "")
 	api.SetAccessLogGenerationConfig(ctx, request.Config)
 	api.SetAccessLogGenerationInput(ctx, request)

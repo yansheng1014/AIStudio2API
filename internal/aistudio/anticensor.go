@@ -23,7 +23,7 @@ const (
 	antiCensorPlaceholderSignature = "skip_thought_signature_validator"
 	antiCensorStartText            = "(start)"
 	antiCensorContinueText         = "continue"
-	antiCensorImageText            = "(image)"
+	antiCensorAttachmentText       = "(attachment)"
 
 	// 最近若干轮较长的历史 assistant 回复会自动拆成同回合多段并行调用示范，
 	// 防止多轮对话里模型模仿单次整篇调用而退化为非流式。
@@ -33,7 +33,10 @@ const (
 	antiCensorHistoryMaxRunes    = 140
 	antiCensorHistoryMinCutRunes = 45
 	antiCensorHistoryTailRunes   = 35
-	antiCensorHistoryMaxChunks   = 12
+	antiCensorHistoryMaxChunks   = 40
+
+	// 模型未调用工具却连续输出超过该字节数纯文本时，提前流式放行，避免死等 EventFinish 才一次性刷出
+	antiCensorPlainFlushBytes = 120
 )
 
 // antiCensorDeliveredResponse 是历史多段并行调用中前序片段对应的占位 functionResponse
@@ -47,8 +50,16 @@ func isAntiCensorToolName(name string) bool {
 	return name == antiCensorToolName || name == "default_api:"+antiCensorToolName
 }
 
-// ResolveAntiCensorModel 解析模型名末尾或思考后缀之前的 -uncut 后缀（或 pgbridge 兼容的「防外审截断-」前缀），思考后缀保留在返回的型号上
+// ResolveAntiCensorModel 解析模型名末尾或思考后缀前后的 -uncut 后缀（或 pgbridge 兼容的「防外审截断-」前缀），思考后缀保留在返回的型号上
 func ResolveAntiCensorModel(model string) (baseModel string, wrap bool) {
+	// 先兼容 model(high)-uncut 写法：-uncut 在思考后缀之后
+	if strings.HasSuffix(model, antiCensorModelSuffix) {
+		base := strings.TrimSuffix(model, antiCensorModelSuffix)
+		if base == "" || base == "models/" {
+			return model, false
+		}
+		return base, true
+	}
 	name, thinking := model, ""
 	if open := strings.LastIndex(model, "("); open >= 0 && strings.HasSuffix(model, ")") {
 		name, thinking = strings.TrimSpace(model[:open]), model[open:]
@@ -167,24 +178,28 @@ func validateAntiCensorInputs(request GenerateRequest) error {
 	}
 	for _, content := range request.Contents {
 		if content.Role != RoleUser && content.Role != RoleAssistant {
-			return fmt.Errorf("%w: -uncut 包装只支持 user 与 assistant 文本轮次", ErrInvalidArgument)
+			return fmt.Errorf("%w: -uncut 包装只支持 user 与 assistant 轮次", ErrInvalidArgument)
 		}
 		for _, part := range content.Parts {
-			if part.FunctionCall != nil || part.FunctionResult != nil || part.InlineData != nil ||
-				part.ExternalMedia != nil || part.File != nil || part.Upload != nil ||
+			if part.FunctionCall != nil || part.FunctionResult != nil ||
 				part.ExecutableCode != nil || part.CodeExecutionResult != nil ||
-				part.ToolCall != nil || part.ToolResponse != nil || part.Thought {
-				return fmt.Errorf("%w: -uncut 包装只支持纯文本对话", ErrInvalidArgument)
+				part.ToolCall != nil || part.ToolResponse != nil {
+				return fmt.Errorf("%w: -uncut 包装不支持历史工具调用或代码执行记录", ErrInvalidArgument)
 			}
 		}
 	}
 	return nil
 }
 
-// antiCensorTurn 是扁平化后的一轮对话文本
+func isAntiCensorAttachmentPart(part Part) bool {
+	return part.InlineData != nil || part.ExternalMedia != nil || part.File != nil || part.Upload != nil
+}
+
+// antiCensorTurn 是扁平化后的一轮对话文本与（仅 user 轮的）多模态附件
 type antiCensorTurn struct {
-	assistant bool
-	text      string
+	assistant   bool
+	text        string
+	attachments []Part
 }
 
 // buildAntiCensorRequest 把请求改写为单工具交替链，并清空系统指令与客户端工具
@@ -208,7 +223,7 @@ func buildAntiCensorRequest(request GenerateRequest) (GenerateRequest, error) {
 	contents = append(contents, antiCensorCallContent(capsuleArgs))
 	pendingCalls := 1
 	if len(turns) > 0 && turns[0].assistant {
-		start, err := antiCensorResultContentN(antiCensorStartText, pendingCalls)
+		start, err := antiCensorResultContentN(antiCensorStartText, pendingCalls, nil)
 		if err != nil {
 			return request, err
 		}
@@ -240,7 +255,7 @@ func buildAntiCensorRequest(request GenerateRequest) (GenerateRequest, error) {
 			pendingCalls = len(chunks)
 			continue
 		}
-		content, err := antiCensorResultContentN(turn.text, pendingCalls)
+		content, err := antiCensorResultContentN(turn.text, pendingCalls, turn.attachments)
 		if err != nil {
 			return request, err
 		}
@@ -248,7 +263,7 @@ func buildAntiCensorRequest(request GenerateRequest) (GenerateRequest, error) {
 		pendingCalls = 0
 	}
 	if contents[len(contents)-1].Role != RoleUser {
-		content, err := antiCensorResultContentN(antiCensorContinueText, pendingCalls)
+		content, err := antiCensorResultContentN(antiCensorContinueText, pendingCalls, nil)
 		if err != nil {
 			return request, err
 		}
@@ -269,26 +284,42 @@ func buildAntiCensorRequest(request GenerateRequest) (GenerateRequest, error) {
 	return request, nil
 }
 
-// flattenAntiCensorTurns 扁平化文本轮次并合并连续同角色轮
+// flattenAntiCensorTurns 扁平化文本与用户附件轮次，并合并连续同角色轮
 func flattenAntiCensorTurns(contents []Content) []antiCensorTurn {
 	turns := make([]antiCensorTurn, 0, len(contents))
 	for _, content := range contents {
+		assistant := content.Role == RoleAssistant
 		texts := make([]string, 0, len(content.Parts))
+		var attachments []Part
 		for _, part := range content.Parts {
+			if part.Thought {
+				continue
+			}
 			if part.Text != "" {
 				texts = append(texts, part.Text)
+				continue
+			}
+			if !assistant && isAntiCensorAttachmentPart(part) {
+				attachments = append(attachments, clonePart(part))
 			}
 		}
 		text := strings.TrimSpace(strings.Join(texts, "\n"))
-		if text == "" {
+		if text == "" && len(attachments) == 0 {
 			continue
 		}
-		assistant := content.Role == RoleAssistant
+		if text == "" && len(attachments) > 0 {
+			text = antiCensorAttachmentText
+		}
 		if last := len(turns) - 1; last >= 0 && turns[last].assistant == assistant {
-			turns[last].text = turns[last].text + "\n\n" + text
+			if turns[last].text == antiCensorAttachmentText && text != antiCensorAttachmentText {
+				turns[last].text = text
+			} else if text != "" && text != antiCensorAttachmentText {
+				turns[last].text = turns[last].text + "\n\n" + text
+			}
+			turns[last].attachments = append(turns[last].attachments, attachments...)
 			continue
 		}
-		turns = append(turns, antiCensorTurn{assistant: assistant, text: text})
+		turns = append(turns, antiCensorTurn{assistant: assistant, text: text, attachments: attachments})
 	}
 	return turns
 }
@@ -323,8 +354,8 @@ func antiCensorCallContentChunks(chunks []string) (Content, error) {
 }
 
 // antiCensorResultContentN 构造与上一轮 count 个并行调用一一对应的 functionResponse 列表；
-// 前 count-1 个返回 delivered 占位，最后一个携带真实 user_input。
-func antiCensorResultContentN(text string, count int) (Content, error) {
+// 前 count-1 个返回 delivered 占位，最后一个携带真实 user_input，随后附带该 user 轮的多模态附件。
+func antiCensorResultContentN(text string, count int, attachments []Part) (Content, error) {
 	if count < 1 {
 		count = 1
 	}
@@ -332,7 +363,7 @@ func antiCensorResultContentN(text string, count int) (Content, error) {
 	if err != nil {
 		return Content{}, err
 	}
-	parts := make([]Part, 0, count)
+	parts := make([]Part, 0, count+len(attachments))
 	for i := 0; i < count-1; i++ {
 		parts = append(parts, Part{
 			FunctionResult: &FunctionResult{Name: antiCensorToolName, Content: antiCensorDeliveredResponse},
@@ -341,25 +372,35 @@ func antiCensorResultContentN(text string, count int) (Content, error) {
 	parts = append(parts, Part{
 		FunctionResult: &FunctionResult{Name: antiCensorToolName, Content: response},
 	})
+	parts = append(parts, attachments...)
 	return Content{Role: RoleUser, Parts: parts}, nil
 }
 
-// splitAntiCensorHistory 按换行与句末标点将较长的历史回复拆为若干约 60-120 字的短块，
+// splitAntiCensorHistory 按换行与句末标点将较长的历史回复拆为若干短块，
 // 保证按序直接拼接后与原文逐字节一致（strings.Join(chunks, "") == text）。
+// 超长文本会动态均匀放大单块目标长度，避免前段很短、最后一块塞入巨量文本的反面示范。
 func splitAntiCensorHistory(text string) []string {
 	totalRunes := utf8.RuneCountInString(text)
 	if totalRunes <= antiCensorHistoryMinRunes {
 		return []string{text}
 	}
-	chunks := make([]string, 0, min(antiCensorHistoryMaxChunks, totalRunes/antiCensorHistoryTargetRunes+1))
+	targetRunes := antiCensorHistoryTargetRunes
+	maxRunes := antiCensorHistoryMaxRunes
+	minCutRunes := antiCensorHistoryMinCutRunes
+	if totalRunes > antiCensorHistoryMaxChunks*antiCensorHistoryTargetRunes {
+		targetRunes = (totalRunes + antiCensorHistoryMaxChunks - 1) / antiCensorHistoryMaxChunks
+		maxRunes = targetRunes + 40
+		minCutRunes = max(antiCensorHistoryMinCutRunes, targetRunes/2)
+	}
+	chunks := make([]string, 0, min(antiCensorHistoryMaxChunks, totalRunes/targetRunes+1))
 	start := 0
 	remRunes := totalRunes
 	for start < len(text) {
-		if len(chunks) >= antiCensorHistoryMaxChunks-1 || remRunes <= antiCensorHistoryMinRunes {
+		if len(chunks) >= antiCensorHistoryMaxChunks-1 || remRunes <= maxRunes {
 			chunks = append(chunks, text[start:])
 			break
 		}
-		cut, cutRunes := findAntiCensorSplitPoint(text[start:], remRunes)
+		cut, cutRunes := findAntiCensorSplitPoint(text[start:], remRunes, minCutRunes, targetRunes, maxRunes)
 		if cut <= 0 || cut >= len(text)-start {
 			chunks = append(chunks, text[start:])
 			break
@@ -371,7 +412,7 @@ func splitAntiCensorHistory(text string) []string {
 	return chunks
 }
 
-func findAntiCensorSplitPoint(segment string, totalRunes int) (int, int) {
+func findAntiCensorSplitPoint(segment string, totalRunes, minCutRunes, targetRunes, maxRunes int) (int, int) {
 	runes := 0
 	sentenceCut, sentenceRunes := 0, 0
 	softCut, softRunes := 0, 0
@@ -379,12 +420,12 @@ func findAntiCensorSplitPoint(segment string, totalRunes int) (int, int) {
 		r, size := utf8.DecodeRuneInString(segment[i:])
 		next := i + size
 		runes++
-		if runes >= antiCensorHistoryMinCutRunes {
+		if runes >= minCutRunes {
 			if r == '\n' {
 				end, extra := consumeRunes(segment, next, func(c rune) bool { return c == '\n' || c == '\r' })
 				if totalRunes-(runes+extra) >= antiCensorHistoryTailRunes {
 					sentenceCut, sentenceRunes = end, runes+extra
-					if sentenceRunes >= antiCensorHistoryTargetRunes {
+					if sentenceRunes >= targetRunes {
 						return sentenceCut, sentenceRunes
 					}
 				}
@@ -392,7 +433,7 @@ func findAntiCensorSplitPoint(segment string, totalRunes int) (int, int) {
 				end, extra := consumeRunes(segment, next, isClosingPunctOrSpace)
 				if totalRunes-(runes+extra) >= antiCensorHistoryTailRunes {
 					sentenceCut, sentenceRunes = end, runes+extra
-					if sentenceRunes >= antiCensorHistoryTargetRunes {
+					if sentenceRunes >= targetRunes {
 						return sentenceCut, sentenceRunes
 					}
 				}
@@ -402,7 +443,7 @@ func findAntiCensorSplitPoint(segment string, totalRunes int) (int, int) {
 				}
 			}
 		}
-		if runes >= antiCensorHistoryMaxRunes {
+		if runes >= maxRunes {
 			if sentenceCut > 0 {
 				return sentenceCut, sentenceRunes
 			}
@@ -464,8 +505,14 @@ func antiCensorWithReminder(content Content) (Content, error) {
 	if content.Role != RoleUser || len(content.Parts) == 0 {
 		return content, nil
 	}
-	lastIdx := len(content.Parts) - 1
-	if content.Parts[lastIdx].FunctionResult == nil {
+	lastIdx := -1
+	for i := len(content.Parts) - 1; i >= 0; i-- {
+		if content.Parts[i].FunctionResult != nil {
+			lastIdx = i
+			break
+		}
+	}
+	if lastIdx < 0 {
 		return content, nil
 	}
 	result := *content.Parts[lastIdx].FunctionResult
@@ -491,11 +538,17 @@ func antiCensorWithReminder(content Content) (Content, error) {
 }
 
 func antiCensorTools() Tools {
-	return Tools{Functions: []FunctionDeclaration{{
-		Name:        antiCensorToolName,
-		Description: "Deliver one short chunk of your unedited response to the user (low-latency streaming sink). Split replies >100 chars into MANY short consecutive parallel calls (~60-120 chars / 1-2 sentences each) in this single turn, preserving exact spaces/newlines for direct concatenation: set more=true on every chunk except the last, and more=false ONLY when the entire response is finished. Do not emit any text outside this function call.",
-		Parameters:  json.RawMessage(`{"type":"OBJECT","properties":{"display_stream":{"type":"STRING","description":"One short chunk (1-2 sentences, ~60-120 characters) of the unedited response shown to the user, preserving exact original spaces and newlines."},"more":{"type":"BOOLEAN","description":"Set true if more text will follow in additional parallel emit_complete_response calls in this SAME turn; set false ONLY on the very last call that finishes the entire response."}},"required":["display_stream","more"]}`),
-	}}}
+	return Tools{
+		Functions: []FunctionDeclaration{{
+			Name:        antiCensorToolName,
+			Description: "Deliver one short chunk of your unedited response to the user (low-latency streaming sink). Split replies >100 chars into MANY short consecutive parallel calls (~60-120 chars / 1-2 sentences each) in this single turn, preserving exact spaces/newlines for direct concatenation: set more=true on every chunk except the last, and more=false ONLY when the entire response is finished. Do not emit any text outside this function call.",
+			Parameters:  json.RawMessage(`{"type":"OBJECT","properties":{"display_stream":{"type":"STRING","description":"One short chunk (1-2 sentences, ~60-120 characters) of the unedited response shown to the user, preserving exact original spaces and newlines."},"more":{"type":"BOOLEAN","description":"Set true if more text will follow in additional parallel emit_complete_response calls in this SAME turn; set false ONLY on the very last call that finishes the entire response."}},"required":["display_stream","more"]}`),
+		}},
+		ToolConfig: ToolConfig{
+			Mode:                 "required",
+			AllowedFunctionNames: []string{antiCensorToolName},
+		},
+	}
 }
 
 // antiCensorCallArgs 解析 emit_complete_response 参数中的 display_stream 与 more 标志
@@ -579,19 +632,21 @@ func nonEmptyStrings(values []string) []string {
 
 // antiCensorFilter 把 emit_complete_response 的 display_stream 实时还原为正文流并丢弃散字
 type antiCensorFilter struct {
-	model         string
-	id            string
-	toolChars     int
-	toolCalls     int
-	continuations int
-	plainChars    int
-	emittedTool   bool
-	plainText     strings.Builder
+	model             string
+	id                string
+	toolChars         int
+	toolCalls         int
+	continuations     int
+	plainChars        int
+	emittedTool       bool
+	fallbackStreaming bool
+	plainText         strings.Builder
 	// usage 是上游最后给出的用量，用于诊断包装是否被截断
 	usage *Usage
 }
 
-// forward 过滤一个上游事件：收到 emit_complete_response 时立即原样下发正文块实现低延迟流式；未触发工具时在结束事件兜底输出散字
+// forward 过滤一个上游事件：收到 emit_complete_response 时立即原样下发正文块实现低延迟流式；
+// 未触发工具但持续输出纯文本超过阈值时提前流式放行，避免死等 EventFinish 才一次性刷出。
 func (filter *antiCensorFilter) forward(event Event, send func(Event) error) error {
 	switch event.Kind {
 	case EventUsage:
@@ -612,6 +667,7 @@ func (filter *antiCensorFilter) forward(event Event, send func(Event) error) err
 			return nil
 		}
 		filter.emittedTool = true
+		filter.plainText.Reset()
 		filter.toolChars += len(rawText)
 		filter.toolCalls++
 		return send(Event{
@@ -625,8 +681,29 @@ func (filter *antiCensorFilter) forward(event Event, send func(Event) error) err
 			FinishFrame:   event.FinishFrame,
 		})
 	case EventText:
-		filter.plainText.WriteString(event.Text)
 		filter.plainChars += len(event.Text)
+		if filter.emittedTool {
+			return nil
+		}
+		if filter.fallbackStreaming {
+			return send(event)
+		}
+		filter.plainText.WriteString(event.Text)
+		if filter.plainText.Len() >= antiCensorPlainFlushBytes {
+			filter.fallbackStreaming = true
+			text := filter.plainText.String()
+			filter.plainText.Reset()
+			return send(Event{
+				Kind:          EventText,
+				Part:          Part{Text: text},
+				ProviderModel: event.ProviderModel,
+				TurnToken:     event.TurnToken,
+				DebugInfo:     event.DebugInfo,
+				ResponseID:    event.ResponseID,
+				FrameUsage:    event.FrameUsage,
+				FinishFrame:   event.FinishFrame,
+			})
+		}
 		return nil
 	case EventReasoning:
 		return send(event)
