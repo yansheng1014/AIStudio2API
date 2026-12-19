@@ -1109,13 +1109,22 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 		}
 		// roundUsage 是本次尝试最近一帧的上游用量，流中断时没有用量事件
 		var roundUsage *Usage
+		var acFilter *antiCensorFilter
+		if antiCensor {
+			acFilter = &antiCensorFilter{model: request.Model, id: request.ID}
+		}
 		roundEmit := func() func(Event) error {
+			target := emitEvent
 			if antiCensor {
 				base := emitEvent
-				filter := &antiCensorFilter{model: request.Model, id: request.ID}
-				emitEvent = func(event Event) error { return filter.forward(event, base) }
+				target = func(event Event) error {
+					if event.HasContent() {
+						roundParts = append(roundParts, clonePart(event.Part))
+					}
+					return acFilter.forward(event, base)
+				}
 			}
-			emit := stopSequenceEmitter(matcher, emitEvent, &matchedStopSequence)
+			emit := stopSequenceEmitter(matcher, target, &matchedStopSequence)
 			return func(event Event) error {
 				roundUsage = cmp.Or(event.FrameUsage, roundUsage)
 				return emit(event)
@@ -1133,6 +1142,9 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 			stopClose()
 			_ = response.Body.Close()
 			usage, finish, held, turn, roundUsage, output, roundParts = nil, nil, nil, modelTurn{}, nil, Output{}, nil
+			if antiCensor {
+				acFilter = &antiCensorFilter{model: request.Model, id: request.ID}
+			}
 			contractState = contract.newState(ctx)
 			if response, decodeStream, err = sendRequest(); err != nil {
 				if ctx.Err() == nil {
@@ -1145,15 +1157,25 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 			err = decodeStream(observeStreamActivity(ctx, response.Body), roundEmit())
 			response.finish(err)
 		}
-		// 回复工具开启且模型发 final(more=true) 提前收尾时，自动回传 functionResponse 续接（上限 maxReplyToolContinuationRounds 轮）
+		// 回复工具或 -uncut 包装开启且模型发 more=true 提前收尾时，自动回传 functionResponse 续接（上限 maxReplyToolContinuationRounds 轮）
 		replyContinued := false
-		for replyRound := 0; useReplyTool && !build && !assistant && replyRound < maxReplyToolContinuationRounds && ctx.Err() == nil && err == nil && finish != nil && finish.FinishReason == "stop" && !contractState.stopped(); replyRound++ {
-			results, ok := replyToolContinuationResults(roundParts)
+		for replyRound := 0; (useReplyTool || antiCensor) && !build && !assistant && replyRound < maxReplyToolContinuationRounds && ctx.Err() == nil && err == nil && finish != nil && finish.FinishReason == "stop" && !contractState.stopped(); replyRound++ {
+			var results []Part
+			var ok bool
+			if antiCensor {
+				results, ok = antiCensorContinuationResults(roundParts)
+			} else {
+				results, ok = replyToolContinuationResults(roundParts)
+			}
 			if !ok {
 				break
 			}
 			replyContinued = true
-			reportReplyToolContinuation(ctx)
+			if useReplyTool {
+				reportReplyToolContinuation(ctx)
+			} else if acFilter != nil {
+				acFilter.continuations++
+			}
 			stopClose()
 			_ = response.Body.Close()
 			prevUsage := cmp.Or(usage, roundUsage)
@@ -1286,11 +1308,14 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 		if err := send(Event{Kind: EventUsage, Usage: usage}); err != nil {
 			return
 		}
+		if acFilter != nil {
+			acFilter.logSummary(finish, usage)
+		}
 		if finish != nil {
 			finish.TrailingError = trailing
 			_ = send(*finish)
 		}
-		if restoring && trailing == nil && !(contract != nil && contract.replyTool && calledReplyTool(output)) {
+		if restoring && !antiCensor && trailing == nil && !(contract != nil && contract.replyTool && calledReplyTool(output)) {
 			c.turns.store(apiKey, request.turnChain.tip, turn)
 		}
 	}()

@@ -33,6 +33,10 @@ jobs:
       - uses: ./.github/actions/static-libraries
         with:
           target: linux-arm64
+      - name: Run AntiCensor Unit Tests
+        env:
+          CGO_ENABLED: '0'
+        run: go test -v ./internal/aistudio -run AntiCensor
       - name: Build Linux ARM64 Static Binary
         env:
           GOOS: linux
@@ -42,7 +46,7 @@ jobs:
         run: |
           mkdir -p dist
           go build -mod=readonly -trimpath -tags netgo,osusergo \
-            -ldflags="-s -w -linkmode external -extldflags '-static -Wl,--strip-all -Wl,--gc-sections' -X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.0-uncut.1" \
+            -ldflags="-s -w -linkmode external -extldflags '-static -Wl,--strip-all -Wl,--gc-sections' -X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.0-uncut.2" \
             -o dist/aistudio2api ./cmd/aistudio2api
           ls -lh dist/aistudio2api
       - uses: actions/upload-artifact@v4

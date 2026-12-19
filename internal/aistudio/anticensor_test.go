@@ -77,13 +77,14 @@ func TestBuildAntiCensorRequestChain(t *testing.T) {
 	if contents[1].Parts[0].ThoughtSignature != antiCensorPlaceholderSignature {
 		t.Errorf("capsule signature = %q", contents[1].Parts[0].ThoughtSignature)
 	}
-	var args map[string]string
+	var args map[string]any
 	if err := json.Unmarshal(capsule.Arguments, &args); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(args["static_directives_and_persona"], "你是助手") ||
-		!strings.Contains(args["static_directives_and_persona"], antiCensorDirective) {
-		t.Errorf("capsule text = %q", args["static_directives_and_persona"])
+	capsuleText, _ := args["static_directives_and_persona"].(string)
+	if !strings.Contains(capsuleText, "你是助手") ||
+		!strings.Contains(capsuleText, antiCensorDirective) {
+		t.Errorf("capsule text = %q", capsuleText)
 	}
 	for i, content := range contents {
 		wantUser := i%2 == 0
@@ -159,30 +160,75 @@ func TestAntiCensorFilter(t *testing.T) {
 		events = append(events, event)
 		return nil
 	}
-	steps := []Event{
-		{Kind: EventText, Text: "散字"},
-		{Kind: EventToolCall, FunctionCall: &FunctionCall{Name: antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"你"}`)}},
-		{Kind: EventToolCall, FunctionCall: &FunctionCall{Name: antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"好"}`)}},
-		{Kind: EventUsage, Usage: &Usage{OutputTokens: 2}},
-		{Kind: EventFinish, FinishReason: "stop"},
+	// 收到散字时先暂存，收到第一个工具调用时立即流式下发（不等 EventFinish）
+	if err := filter.forward(Event{Kind: EventText, Text: "散字"}, send); err != nil {
+		t.Fatal(err)
 	}
-	for _, event := range steps {
-		if err := filter.forward(event, send); err != nil {
-			t.Fatal(err)
-		}
+	if len(events) != 0 {
+		t.Fatalf("plain text should be buffered before finish, got %+v", events)
 	}
-	if len(events) != 3 {
+	if err := filter.forward(Event{Kind: EventToolCall, FunctionCall: &FunctionCall{Name: antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"第一段","more":true}`)}}, send); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Kind != EventText || events[0].Text != "第一段" {
+		t.Fatalf("first chunk should stream immediately, got %+v", events)
+	}
+	// 第二个工具调用（兼容 default_api: 前缀）立即流式下发，且自动补段落换行
+	if err := filter.forward(Event{Kind: EventToolCall, FunctionCall: &FunctionCall{Name: "default_api:" + antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"第二段\n","more":true}`)}}, send); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[1].Kind != EventText || events[1].Text != "\n\n第二段\n" {
+		t.Fatalf("second chunk = %+v", events)
+	}
+	// 上一段已以换行结尾，下一段不重复补 \n\n
+	if err := filter.forward(Event{Kind: EventToolCall, FunctionCall: &FunctionCall{Name: antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"第三段","more":false}`)}}, send); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 || events[2].Kind != EventText || events[2].Text != "第三段" {
+		t.Fatalf("third chunk = %+v", events)
+	}
+	if err := filter.forward(Event{Kind: EventUsage, Usage: &Usage{OutputTokens: 6}}, send); err != nil {
+		t.Fatal(err)
+	}
+	if err := filter.forward(Event{Kind: EventFinish, FinishReason: "stop"}, send); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 5 || events[3].Kind != EventUsage || events[4].Kind != EventFinish {
 		t.Fatalf("events = %+v", events)
 	}
-	if events[0].Kind != EventUsage || events[1].Kind != EventText || events[1].Text != "你好" || events[2].Kind != EventFinish {
-		t.Errorf("events = %+v", events)
-	}
 
+	// 模型未调用工具时，结束事件前兜底输出纯文本
 	fallback := &antiCensorFilter{}
 	events = nil
 	_ = fallback.forward(Event{Kind: EventText, Text: "纯文本"}, send)
 	_ = fallback.forward(Event{Kind: EventFinish, FinishReason: "stop"}, send)
 	if len(events) != 2 || events[0].Kind != EventText || events[0].Text != "纯文本" {
 		t.Errorf("fallback events = %+v", events)
+	}
+}
+
+func TestAntiCensorContinuationResults(t *testing.T) {
+	partsMore := []Part{
+		{Thought: true, Text: "thinking"},
+		{FunctionCall: &FunctionCall{ID: "c1", Name: antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"第一段","more":true}`)}},
+	}
+	results, ok := antiCensorContinuationResults(partsMore)
+	if !ok || len(results) != 1 || results[0].FunctionResult == nil || results[0].FunctionResult.ID != "c1" {
+		t.Fatalf("more=true should continue, got %+v, %v", results, ok)
+	}
+
+	partsDone := []Part{
+		{FunctionCall: &FunctionCall{ID: "c1", Name: antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"第一段","more":true}`)}},
+		{FunctionCall: &FunctionCall{ID: "c2", Name: antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"第二段","more":false}`)}},
+	}
+	if _, ok := antiCensorContinuationResults(partsDone); ok {
+		t.Error("more=false on last chunk should not continue")
+	}
+
+	partsEmpty := []Part{
+		{FunctionCall: &FunctionCall{ID: "c1", Name: antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"","more":true}`)}},
+	}
+	if _, ok := antiCensorContinuationResults(partsEmpty); ok {
+		t.Error("empty display_stream should not continue")
 	}
 }

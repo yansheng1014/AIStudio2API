@@ -21,16 +21,17 @@
 - 历史中的 assistant 轮全部搬进 `display_stream`；连续同角色用空行合并
 - 历史以 assistant 开头时补 `(start)`；结尾不是 user 时补 `continue`
 - system 同时写入真正的系统指令与历史胶囊，提高服从度
-- 工具声明唯一：`emit_complete_response{display_stream: string}`
+- 工具声明唯一：`emit_complete_response{display_stream: string, more: boolean}`
 - 包装模式会丢弃客户端 tools（无法与合成工具共存）
 
-## 输出还原
+## 输出还原与分段流式
 
-- 只认 `emit_complete_response.args.display_stream`，多个调用按出现顺序拼接
+- 只认 `emit_complete_response.args.display_stream`（兼容 `default_api:` 前缀），指令要求模型在单轮内将长回复拆分为连续并行的多个 `emit_complete_response(display_stream, more)` 调用（每段约 200–500 字）
+- 每收到一个 `emit_complete_response` 调用即**立即**下发 `EventText`（不再等到 `EventFinish` 一次性吐出），实现按段实时流式输出；相邻分段若未自带换行会自动以 `\n\n` 衔接
+- 若模型在某段设置 `more=true` 后提前结束回合，服务端自动回传 `functionResponse` 续接（最多 8 轮），客户端无感连续接收
 - 包装模式永远不下发 synthetic tool_calls
-- 模型无视指令直接输出正文时作为兜底（日志 `fallback=true`）
-- 正文在 finish 前一次性下发；reasoning 透传，thoughtSignature 丢弃
-- 流式客户端仍可用，但正文必须等工具参数完整（「卡一会然后一次输出」是预期行为）
+- 模型无视指令直接输出正文时在结束前作为兜底（日志 `fallback=true`）
+- reasoning 实时透传，thoughtSignature 丢弃
 
 ## 使用
 
