@@ -173,14 +173,14 @@ func TestAntiCensorFilter(t *testing.T) {
 	if len(events) != 1 || events[0].Kind != EventText || events[0].Text != "第一段" {
 		t.Fatalf("first chunk should stream immediately, got %+v", events)
 	}
-	// 第二个工具调用（兼容 default_api: 前缀）立即流式下发，且自动补段落换行
-	if err := filter.forward(Event{Kind: EventToolCall, FunctionCall: &FunctionCall{Name: "default_api:" + antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"第二段\n","more":true}`)}}, send); err != nil {
+	// 第二个工具调用（兼容 default_api: 前缀）原样即时流式下发，不强行插入 \n\n
+	if err := filter.forward(Event{Kind: EventToolCall, FunctionCall: &FunctionCall{Name: "default_api:" + antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"第二句。\n\n","more":true}`)}}, send); err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 2 || events[1].Kind != EventText || events[1].Text != "\n\n第二段\n" {
+	if len(events) != 2 || events[1].Kind != EventText || events[1].Text != "第二句。\n\n" {
 		t.Fatalf("second chunk = %+v", events)
 	}
-	// 上一段已以换行结尾，下一段不重复补 \n\n
+	// 第三个工具调用原样即时下发
 	if err := filter.forward(Event{Kind: EventToolCall, FunctionCall: &FunctionCall{Name: antiCensorToolName, Arguments: json.RawMessage(`{"display_stream":"第三段","more":false}`)}}, send); err != nil {
 		t.Fatal(err)
 	}
@@ -204,6 +204,120 @@ func TestAntiCensorFilter(t *testing.T) {
 	_ = fallback.forward(Event{Kind: EventFinish, FinishReason: "stop"}, send)
 	if len(events) != 2 || events[0].Kind != EventText || events[0].Text != "纯文本" {
 		t.Errorf("fallback events = %+v", events)
+	}
+}
+
+func TestSplitAntiCensorHistory(t *testing.T) {
+	short := "这是一段较短的回复，不需要拆分成多个并行工具调用。"
+	if got := splitAntiCensorHistory(short); len(got) != 1 || got[0] != short {
+		t.Fatalf("short text should stay single chunk, got %+v", got)
+	}
+
+	// 中文多句与段落：拆成多块且直接拼接与原文逐字节一致
+	cn := strings.Repeat("这是一句用于验证低延迟分段流式拆块逻辑的中文测试句子，包含标点与自然断句。", 8) + "\n\n" +
+		strings.Repeat("第二段同样包含多个自然句，确保换行符保留在块尾而不丢失任何空白字符！", 4)
+	chunks := splitAntiCensorHistory(cn)
+	if len(chunks) < 3 || len(chunks) > antiCensorHistoryMaxChunks {
+		t.Fatalf("cn chunks = %d, want between 3 and %d", len(chunks), antiCensorHistoryMaxChunks)
+	}
+	if strings.Join(chunks, "") != cn {
+		t.Fatalf("reconstructed cn mismatch")
+	}
+
+	// 超长文本受最大块数上限保护且不丢失内容
+	huge := strings.Repeat("A fairly long English sentence designed to test history chunking boundaries and cap limits. ", 40)
+	hugeChunks := splitAntiCensorHistory(huge)
+	if len(hugeChunks) != antiCensorHistoryMaxChunks {
+		t.Fatalf("huge chunks = %d, want %d", len(hugeChunks), antiCensorHistoryMaxChunks)
+	}
+	if strings.Join(hugeChunks, "") != huge {
+		t.Fatalf("reconstructed huge mismatch")
+	}
+}
+
+func TestBuildAntiCensorRequestHistorySplitting(t *testing.T) {
+	longReply := strings.Repeat("这是用于验证最近历史轮次自动并行拆块示范的长回复句子，用来防止多轮对话退化回单次调用。", 7)
+	// 构造 5 轮完整 user/assistant 对话 + 最后一个 user 提问
+	var contents []Content
+	for i := 0; i < 5; i++ {
+		contents = append(contents,
+			Content{Role: RoleUser, Parts: []Part{{Text: "问题"}}},
+			Content{Role: RoleAssistant, Parts: []Part{{Text: longReply}}},
+		)
+	}
+	contents = append(contents, Content{Role: RoleUser, Parts: []Part{{Text: "最新提问"}}})
+
+	wrapped, err := buildAntiCensorRequest(GenerateRequest{
+		Model:    "gemini-3.8-flash",
+		Contents: contents,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 统计每轮 assistant 调用数，验证只有最近 3 轮拆成多块，且紧邻 user 轮的 functionResponse 数量严格相等
+	var assistantCallCounts []int
+	for i := 1; i < len(wrapped.Contents); i += 2 {
+		modelTurn := wrapped.Contents[i]
+		userTurn := wrapped.Contents[i+1]
+		if modelTurn.Role != RoleAssistant || userTurn.Role != RoleUser {
+			t.Fatalf("turn pair %d/%d invalid roles: %s/%s", i, i+1, modelTurn.Role, userTurn.Role)
+		}
+		if len(modelTurn.Parts) != len(userTurn.Parts) {
+			t.Fatalf("turn pair %d/%d part count mismatch: calls=%d results=%d", i, i+1, len(modelTurn.Parts), len(userTurn.Parts))
+		}
+		if i == 1 {
+			continue // capsule turn
+		}
+		assistantCallCounts = append(assistantCallCounts, len(modelTurn.Parts))
+		var joined strings.Builder
+		for j, p := range modelTurn.Parts {
+			if p.FunctionCall == nil {
+				t.Fatalf("turn %d part %d missing FunctionCall", i, j)
+			}
+			text, more, err := antiCensorCallArgs(p.FunctionCall.Arguments)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantMore := j < len(modelTurn.Parts)-1
+			if more != wantMore {
+				t.Fatalf("turn %d part %d more=%v, want %v", i, j, more, wantMore)
+			}
+			joined.WriteString(text)
+		}
+		if joined.String() != longReply {
+			t.Fatalf("turn %d reconstructed reply mismatch", i)
+		}
+		for j, p := range userTurn.Parts {
+			if p.FunctionResult == nil {
+				t.Fatalf("user turn %d part %d missing FunctionResult", i+1, j)
+			}
+			if j < len(userTurn.Parts)-1 {
+				if string(p.FunctionResult.Content) != string(antiCensorDeliveredResponse) {
+					t.Fatalf("user turn %d part %d = %s, want delivered", i+1, j, p.FunctionResult.Content)
+				}
+			} else if !strings.Contains(string(p.FunctionResult.Content), "user_input") {
+				t.Fatalf("user turn %d last part missing user_input: %s", i+1, p.FunctionResult.Content)
+			}
+		}
+	}
+	if len(assistantCallCounts) != 5 {
+		t.Fatalf("assistant turns = %d, want 5", len(assistantCallCounts))
+	}
+	// 前 2 轮较早历史保持单次调用，最近 3 轮拆为多块
+	if assistantCallCounts[0] != 1 || assistantCallCounts[1] != 1 {
+		t.Errorf("older turns should stay single-call, got %v", assistantCallCounts)
+	}
+	for idx := 2; idx < 5; idx++ {
+		if assistantCallCounts[idx] <= 1 {
+			t.Errorf("recent turn %d should split into multiple calls, got %v", idx, assistantCallCounts)
+		}
+	}
+	// 最后一轮 user 的最后一个 FunctionResult 必须附带 system-reminder
+	lastUser := wrapped.Contents[len(wrapped.Contents)-1]
+	lastRes := lastUser.Parts[len(lastUser.Parts)-1].FunctionResult
+	if lastRes == nil || !strings.Contains(string(lastRes.Content), "system-reminder") || !strings.Contains(string(lastRes.Content), "最新提问") {
+		t.Errorf("final user result = %+v", lastRes)
 	}
 }
 

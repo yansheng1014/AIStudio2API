@@ -26,8 +26,9 @@
 
 ## 输出还原与分段流式
 
-- 只认 `emit_complete_response.args.display_stream`（兼容 `default_api:` 前缀），指令要求模型在单轮内将长回复拆分为连续并行的多个 `emit_complete_response(display_stream, more)` 调用（每段约 200–500 字）
-- 每收到一个 `emit_complete_response` 调用即**立即**下发 `EventText`（不再等到 `EventFinish` 一次性吐出），实现按段实时流式输出；相邻分段若未自带换行会自动以 `\n\n` 衔接
+- 只认 `emit_complete_response.args.display_stream`（兼容 `default_api:` 前缀），指令要求模型在单轮内将回复拆分为连续并行的多个短小 `emit_complete_response(display_stream, more)` 调用（每块约 60–120 字 / 1–2 句话，保留原文换行与空格）
+- 对最近 3 轮较长的历史 assistant 回复，改写请求时自动按句/段拆成同回合多段并行调用示范（并配对等量 `functionResponse`），防止长对话因模仿单次调用历史而退化回非流式
+- 每收到一个 `emit_complete_response` 调用即**立即**原样下发 `EventText`（不再等到 `EventFinish` 一次性吐出），实现按句/短块实时流式输出
 - 若模型在某段设置 `more=true` 后提前结束回合，服务端自动回传 `functionResponse` 续接（最多 8 轮），客户端无感连续接收
 - 包装模式永远不下发 synthetic tool_calls
 - 模型无视指令直接输出正文时在结束前作为兜底（日志 `fallback=true`）
