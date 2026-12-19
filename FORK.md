@@ -1,6 +1,6 @@
-# AIStudio2API —— 个人增强分支（v0.4.0-uncut.4）
+# AIStudio2API —— 个人增强分支（v0.4.1-uncut.1）
 
-本仓库是 [Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API) 的个人增强分支，基于上游 **v0.4.0** 构建，集成了 `-uncut` 抗截断低延迟流式包装、多模态文件上传支持、思考强度修复、智能内存治理与 Linux ARM64 静态构建工作流。
+本仓库是 [Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API) 的个人增强分支，基于上游 **v0.4.1** 构建，集成了 `-uncut` 抗截断低延迟流式包装、多模态文件上传支持、思考强度修复、智能内存治理与 Linux ARM64 静态构建工作流。
 
 本仓库不包含任何账号、Cookie、API Key、服务器地址、域名、代理节点或密钥。
 
@@ -51,11 +51,13 @@ CLEANUP_ACTION_GAP_SECONDS=600
 CLEANUP_GO_HEAP_MB=128
 ```
 
-### 4. 上游 v0.4.0 基线能力
+### 4. 上游 v0.4.1 基线能力
 
-- 多账户共用浏览器与引擎，显著降低多账户内存占用
-- 完整支持 Nano Banana 3、TTS、音频转录模型与实时模型目录
-- 依赖基线升级：Go `1.27.4`、SpiderMonkey `v159.0-aistudio2api.7`、libwebp `v1.6.0-aistudio2api.1`
+- **200 MiB 无 Drive 内联附件**（#420）：没有 Drive 授权的账户可直接内联发送 200 MiB 以内附件，与 `-uncut` 用户轮附件上传无缝配合
+- **零闲置常驻资源开销**：闲置账户常驻协程与统计定时器归零，SpiderMonkey 闲置取统计不再唤醒引擎，修复 Linux CLI 打开管理页遗留僵尸进程
+- **流式与管理端大幅提速**：OpenAI 流式写出中位耗时 `7.7ms → 1.68ms`、日志分组与请求深翻页毫秒级响应
+- **404 自动刷新模型目录**、多账户共用浏览器与引擎、Nano Banana 3、TTS、音频转录与 Live Interactions
+- 依赖基线：Go `1.27.4`、SpiderMonkey `v159.0-aistudio2api.7`、libwebp `v1.6.0-aistudio2api.1`
 
 ## 构建方式
 
@@ -72,7 +74,7 @@ export CGO_CPPFLAGS="-I$SPIDERMONKEY_DIR/include -I$LIBWEBP_DIR/include"
 export CGO_CXXFLAGS="$CGO_CPPFLAGS"
 export CGO_LDFLAGS="-L$SPIDERMONKEY_DIR/lib -L$LIBWEBP_DIR/lib"
 npm ci --prefix web && npm run build --prefix web
-go build -trimpath -ldflags "-X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.0-uncut.4" -o aistudio2api ./cmd/aistudio2api
+go build -trimpath -ldflags "-X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.1-uncut.1" -o aistudio2api ./cmd/aistudio2api
 ```
 
 Linux 使用 Zig 构建静态二进制可参考 `README.md` 或 `.github/workflows/build-arm64.yml`。

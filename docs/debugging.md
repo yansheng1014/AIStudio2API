@@ -14,7 +14,7 @@ export CGO_CPPFLAGS="-I$SPIDERMONKEY_DIR/include -I$LIBWEBP_DIR/include"
 export CGO_CXXFLAGS="$CGO_CPPFLAGS"
 export CGO_LDFLAGS="-L$SPIDERMONKEY_DIR/lib -L$LIBWEBP_DIR/lib"
 npm ci --prefix web && npm run build --prefix web
-go build -trimpath -ldflags "-X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.0-uncut.4" -o aistudio2api ./cmd/aistudio2api
+go build -trimpath -ldflags "-X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.1-uncut.1" -o aistudio2api ./cmd/aistudio2api
 ```
 
 国内网络：
@@ -69,4 +69,4 @@ export GOSUMDB=off
 - WebSocket 路径需要 `Upgrade`/`Connection` 头，否则管理页 403 或握手失败
 - 流式响应建议关闭代理缓冲（如 `X-Accel-Buffering: no`）
 --- debug note ---
-v0.4.0-uncut.4 构建依赖：Go 1.27.4、SpiderMonkey v159.0-aistudio2api.7、libwebp v1.6.0-aistudio2api.1。
+v0.4.1-uncut.1 构建依赖：Go 1.27.4、SpiderMonkey v159.0-aistudio2api.7、libwebp v1.6.0-aistudio2api.1。

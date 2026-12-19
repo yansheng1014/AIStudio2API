@@ -24,9 +24,9 @@
 
 </div>
 
-> **Enhanced personal fork of [Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API) (`v0.4.0-uncut.4`, based on upstream `v0.4.0`)**
+> **Enhanced personal fork of [Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API) (`v0.4.1-uncut.1`, based on upstream `v0.4.1`)**
 >
-> Key additions on top of upstream v0.4.0 (see [FORK.md](FORK.md) and [CHANGELOG-fork.md](CHANGELOG-fork.md)):
+> Key additions on top of upstream v0.4.1 (see [FORK.md](FORK.md) and [CHANGELOG-fork.md](CHANGELOG-fork.md)):
 > - **`-uncut` Anti-Truncation & Low-Latency Chunked Streaming** ([docs/uncut.md](docs/uncut.md)): Exposes `-uncut` aliases for function-calling chat models across OpenAI, Responses, Anthropic, and Gemini APIs; supports both `model-uncut(effort)` and `model(effort)-uncut` thinking suffixes; delivers low-latency parallel short chunks (~60–120 chars), `more=true` auto-continuation, balanced history splitting, early plain-text fallback streaming, and **user file/multimodal uploads (images, PDFs, documents, audio, video)**.
 > - **Thinking Effort & Stability Fixes**: Maps all `reasoning_effort` levels to `thinkingBudget` on budget-only models (e.g., Gemini 2.5), fixes `-uncut` `CountTokens`, isolates `turn_store` state, and protects trailing stream errors.
 > - **Smart Memory Cleanup** ([docs/smart-cleanup.md](docs/smart-cleanup.md)): Automatic Go heap GC/FreeOSMemory and cgroup high-watermark idle worker reclamation.

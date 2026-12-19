@@ -1,5 +1,13 @@
 # Fork 变更记录
 
+## v0.4.1-uncut.1（2026-12-19）
+
+- **基线升级至上游 `v0.4.1`**：
+  - 无 Drive 授权账户支持 200 MiB 以内内联附件发送（#420），与 `-uncut` 文件上传完美配合。
+  - 闲置账户常驻协程与统计定时器归零，SpiderMonkey 闲置取统计不再唤醒引擎，修复 Linux CLI 打开管理页遗留僵尸进程（#419）。
+  - OpenAI 流式写出、管理端日志分组与请求记录深翻页显著提速；上游 404 自动刷新模型目录（#408/#414）。
+- 完整保留 `v0.4.0-uncut.4` 的全部 `-uncut` 抗截断分段流式、文件上传、预算型思考强度映射与智能内存清理能力。
+
 ## v0.4.0-uncut.4（2026-12-19）
 
 - **新增 `-uncut` 文件与多模态附件上传支持**：放开用户轮 `InlineData / File / Upload / ExternalMedia` 限制，随同轮 `functionResponse` 一并发送；修正 `antiCensorWithReminder` 定位最后一个 `FunctionResult` 追加提醒。
