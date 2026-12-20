@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +16,31 @@ import (
 
 	"github.com/Mag1cFall/AIStudio2API/internal/waa/mozjs"
 )
+
+const (
+	defaultWAAHeapBytes uint32 = 1 << 30
+	minWAAHeapMB               = 32
+	maxWAAHeapMB               = 1024
+)
+
+// waaHeapBytesFromEnv 从环境变量 WAA_HEAP_MB 读取单个 SpiderMonkey 上下文的堆上限（字节）。
+// 未设置、空值或非正整数时保持原有默认值 1 GiB；正整数钳位到 [32, 1024] MiB。
+func waaHeapBytesFromEnv() uint32 {
+	raw := strings.TrimSpace(os.Getenv("WAA_HEAP_MB"))
+	if raw == "" {
+		return defaultWAAHeapBytes
+	}
+	mb, err := strconv.Atoi(raw)
+	if err != nil || mb <= 0 {
+		return defaultWAAHeapBytes
+	}
+	if mb < minWAAHeapMB {
+		mb = minWAAHeapMB
+	} else if mb > maxWAAHeapMB {
+		mb = maxWAAHeapMB
+	}
+	return uint32(mb) << 20
+}
 
 func defaultMaxShards() int {
 	n := runtime.GOMAXPROCS(0) / 2
@@ -190,9 +217,9 @@ func newWaaShard(pool *shardPool, id int) *waaShard {
 	return shard
 }
 
-// initOnThread 在已锁定的分片 OS 线程上创建 1 GiB 堆上限的 JSContext 与锚点 Realm，并初始化共享资产
+// initOnThread 在已锁定的分片 OS 线程上创建 JSContext（堆上限由 WAA_HEAP_MB 控制，默认 1 GiB）与锚点 Realm，并初始化共享资产
 func (shard *waaShard) initOnThread() error {
-	cx, err := mozjs.NewContext(mozjs.Options{HeapBytes: 1 << 30})
+	cx, err := mozjs.NewContext(mozjs.Options{HeapBytes: waaHeapBytesFromEnv()})
 	if err != nil {
 		return err
 	}
