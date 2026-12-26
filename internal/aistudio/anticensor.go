@@ -701,10 +701,25 @@ type antiCensorFilter struct {
 	continuations     int
 	plainChars        int
 	emittedTool       bool
+	roundEmittedTool  bool
+	emittedContent    bool
 	fallbackStreaming bool
 	plainText         strings.Builder
 	// usage 是上游最后给出的用量，用于诊断包装是否被截断
 	usage *Usage
+}
+
+// startContinuationRound 在进入 more=true 自动续接轮前重置本轮工具/纯文本缓冲状态，
+// 同时保留 emittedTool 与 emittedContent（确保续接轮不再向客户端交错输出思考块，
+// 且若续接轮偶发退化为纯文本时不会因首轮 emittedTool=true 而静默丢弃后半段正文）。
+func (filter *antiCensorFilter) startContinuationRound() {
+	if filter == nil {
+		return
+	}
+	filter.continuations++
+	filter.roundEmittedTool = false
+	filter.fallbackStreaming = false
+	filter.plainText.Reset()
 }
 
 // forward 过滤一个上游事件：收到 emit_complete_response 时立即原样下发正文块实现低延迟流式；
@@ -729,6 +744,8 @@ func (filter *antiCensorFilter) forward(event Event, send func(Event) error) err
 			return nil
 		}
 		filter.emittedTool = true
+		filter.roundEmittedTool = true
+		filter.emittedContent = true
 		filter.plainText.Reset()
 		filter.toolChars += len(rawText)
 		filter.toolCalls++
@@ -744,7 +761,7 @@ func (filter *antiCensorFilter) forward(event Event, send func(Event) error) err
 		})
 	case EventText:
 		filter.plainChars += len(event.Text)
-		if filter.emittedTool {
+		if filter.roundEmittedTool {
 			return nil
 		}
 		if filter.fallbackStreaming {
@@ -753,6 +770,7 @@ func (filter *antiCensorFilter) forward(event Event, send func(Event) error) err
 		filter.plainText.WriteString(event.Text)
 		if filter.plainText.Len() >= antiCensorPlainFlushBytes {
 			filter.fallbackStreaming = true
+			filter.emittedContent = true
 			text := filter.plainText.String()
 			filter.plainText.Reset()
 			return send(Event{
@@ -768,13 +786,19 @@ func (filter *antiCensorFilter) forward(event Event, send func(Event) error) err
 		}
 		return nil
 	case EventReasoning:
+		// 正文已开始输出后隐藏后续（含续接轮）思考块，保证客户端严格「先思考、后输出」，
+		// 同时不关闭上游续接轮的内部思考以保持长文续写质量。
+		if filter.emittedContent {
+			return nil
+		}
 		return send(event)
 	case EventThoughtSignature:
 		return nil
 	case EventFinish:
-		if !filter.emittedTool && filter.plainText.Len() > 0 {
+		if !filter.roundEmittedTool && filter.plainText.Len() > 0 {
 			text := filter.plainText.String()
 			filter.plainText.Reset()
+			filter.emittedContent = true
 			if err := send(Event{Kind: EventText, Part: Part{Text: text}}); err != nil {
 				return err
 			}

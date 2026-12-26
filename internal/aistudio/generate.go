@@ -1204,7 +1204,7 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 			if useReplyTool {
 				reportReplyToolContinuation(ctx)
 			} else if acFilter != nil {
-				acFilter.continuations++
+				acFilter.startContinuationRound()
 			}
 			stopClose()
 			_ = response.Body.Close()

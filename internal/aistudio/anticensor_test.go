@@ -480,6 +480,58 @@ func TestAntiCensorFilterEarlyFallbackStreaming(t *testing.T) {
 	}
 }
 
+func TestAntiCensorFilterSuppressesPostContentReasoningAndPreservesContinuationFallback(t *testing.T) {
+	filter := &antiCensorFilter{}
+	var events []Event
+	send := func(event Event) error {
+		events = append(events, event)
+		return nil
+	}
+
+	// 第 1 轮：先思考，再通过工具输出前半段
+	if err := filter.forward(Event{Kind: EventReasoning, Part: Part{Text: "首轮思考", Thought: true}}, send); err != nil {
+		t.Fatal(err)
+	}
+	if err := filter.forward(Event{Kind: EventToolCall, Part: Part{FunctionCall: &FunctionCall{
+		Name:      antiCensorToolName,
+		Arguments: json.RawMessage(`{"display_stream":"前半段正文","more":true}`),
+	}}}, send); err != nil {
+		t.Fatal(err)
+	}
+	// 第 1 轮正文开始后偶发穿插的思考应被隐藏
+	if err := filter.forward(Event{Kind: EventReasoning, Part: Part{Text: "交错思考", Thought: true}}, send); err != nil {
+		t.Fatal(err)
+	}
+
+	// 进入第 2 轮自动续接：续接轮思考应隐藏，且若续接轮退化为纯文本不应被首轮 emittedTool 吞掉
+	filter.startContinuationRound()
+	if err := filter.forward(Event{Kind: EventReasoning, Part: Part{Text: "续接思考", Thought: true}}, send); err != nil {
+		t.Fatal(err)
+	}
+	if err := filter.forward(Event{Kind: EventText, Part: Part{Text: "后半段纯文本兜底"}}, send); err != nil {
+		t.Fatal(err)
+	}
+	if err := filter.forward(Event{Kind: EventFinish, FinishReason: "stop"}, send); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(events) != 4 {
+		t.Fatalf("expected 4 events [Reasoning, Text1, Text2, Finish], got %d: %+v", len(events), events)
+	}
+	if events[0].Kind != EventReasoning || events[0].Text != "首轮思考" {
+		t.Fatalf("event[0] = %+v, want 首轮思考", events[0])
+	}
+	if events[1].Kind != EventText || events[1].Text != "前半段正文" {
+		t.Fatalf("event[1] = %+v, want 前半段正文", events[1])
+	}
+	if events[2].Kind != EventText || events[2].Text != "后半段纯文本兜底" {
+		t.Fatalf("event[2] = %+v, want 后半段纯文本兜底", events[2])
+	}
+	if events[3].Kind != EventFinish {
+		t.Fatalf("event[3] = %+v, want EventFinish", events[3])
+	}
+}
+
 func TestResolveGenerationSettingsBudgetEffort(t *testing.T) {
 	defaults := GenerationDefaults{
 		Thinking:       true,

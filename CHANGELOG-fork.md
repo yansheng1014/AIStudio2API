@@ -1,5 +1,11 @@
 # Fork 变更记录
 
+## v0.4.2-uncut.3（2026-12-26）
+
+- **锁定 `-uncut`「先思考、后输出」并修复续接轮状态机 Bug**：
+  - 正文一旦开始输出，后续（含 `more=true` 自动续接轮）偶发的 `EventReasoning` 仅对客户端隐藏，不关闭上游续接轮的内部思考，兼顾续写质量与前端单思考框体验。
+  - 拆分 `emittedTool` / `roundEmittedTool` / `emittedContent`，修复自动续接轮若模型偶发退化为纯文本输出时被首轮 `emittedTool=true` 静默吞掉后半段正文的严重 Bug。
+
 ## v0.4.2-uncut.2（2026-12-26）
 
 - **修复 `-uncut` 多轮对话思考链缺失问题**：
