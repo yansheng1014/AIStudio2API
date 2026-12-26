@@ -275,21 +275,29 @@ func TestBuildAntiCensorRequestHistorySplitting(t *testing.T) {
 
 	// 统计每轮 assistant 调用数，验证只有最近 3 轮拆成多块，且紧邻 user 轮的 functionResponse 数量严格相等
 	var assistantCallCounts []int
+	var assistantHasThought []bool
 	for i := 1; i < len(wrapped.Contents); i += 2 {
 		modelTurn := wrapped.Contents[i]
 		userTurn := wrapped.Contents[i+1]
 		if modelTurn.Role != RoleAssistant || userTurn.Role != RoleUser {
 			t.Fatalf("turn pair %d/%d invalid roles: %s/%s", i, i+1, modelTurn.Role, userTurn.Role)
 		}
-		if len(modelTurn.Parts) != len(userTurn.Parts) {
-			t.Fatalf("turn pair %d/%d part count mismatch: calls=%d results=%d", i, i+1, len(modelTurn.Parts), len(userTurn.Parts))
+		callParts := modelTurn.Parts
+		hasThought := false
+		if len(callParts) > 0 && callParts[0].Thought {
+			hasThought = true
+			callParts = callParts[1:]
+		}
+		if len(callParts) != len(userTurn.Parts) {
+			t.Fatalf("turn pair %d/%d part count mismatch: calls=%d results=%d", i, i+1, len(callParts), len(userTurn.Parts))
 		}
 		if i == 1 {
 			continue // capsule turn
 		}
-		assistantCallCounts = append(assistantCallCounts, len(modelTurn.Parts))
+		assistantHasThought = append(assistantHasThought, hasThought)
+		assistantCallCounts = append(assistantCallCounts, len(callParts))
 		var joined strings.Builder
-		for j, p := range modelTurn.Parts {
+		for j, p := range callParts {
 			if p.FunctionCall == nil {
 				t.Fatalf("turn %d part %d missing FunctionCall", i, j)
 			}
@@ -297,7 +305,7 @@ func TestBuildAntiCensorRequestHistorySplitting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantMore := j < len(modelTurn.Parts)-1
+			wantMore := j < len(callParts)-1
 			if more != wantMore {
 				t.Fatalf("turn %d part %d more=%v, want %v", i, j, more, wantMore)
 			}
@@ -321,6 +329,12 @@ func TestBuildAntiCensorRequestHistorySplitting(t *testing.T) {
 	}
 	if len(assistantCallCounts) != 5 {
 		t.Fatalf("assistant turns = %d, want 5", len(assistantCallCounts))
+	}
+	wantThought := []bool{false, false, true, true, true}
+	for idx, want := range wantThought {
+		if assistantHasThought[idx] != want {
+			t.Fatalf("assistant turn %d hasThought=%v, want %v", idx, assistantHasThought[idx], want)
+		}
 	}
 	// 前 2 轮较早历史保持单次调用，最近 3 轮拆为多块
 	if assistantCallCounts[0] != 1 || assistantCallCounts[1] != 1 {
@@ -398,6 +412,47 @@ func TestBuildAntiCensorRequestWithAttachments(t *testing.T) {
 	}
 	if wrapped.Tools.ToolConfig.Mode != "required" {
 		t.Errorf("tool_config mode = %q, want required", wrapped.Tools.ToolConfig.Mode)
+	}
+}
+
+func TestBuildAntiCensorRequestHistoryThought(t *testing.T) {
+	baseContents := []Content{
+		{Role: RoleUser, Parts: []Part{{Text: "问题1"}}},
+		{Role: RoleAssistant, Parts: []Part{{Thought: true, Text: strings.Repeat("思", 400)}, {Text: "回答1"}}},
+		{Role: RoleUser, Parts: []Part{{Text: "问题2"}}},
+	}
+
+	// 默认开启思考时：保留并截断历史 Thought
+	wrapped, err := buildAntiCensorRequest(GenerateRequest{
+		Model:    "gemini-3.8-flash",
+		Contents: baseContents,
+		Config:   GenerationConfig{ReasoningEffort: "medium"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelTurn := wrapped.Contents[3]
+	if len(modelTurn.Parts) != 2 || !modelTurn.Parts[0].Thought || modelTurn.Parts[1].FunctionCall == nil {
+		t.Fatalf("expected [Thought, FunctionCall], got %+v", modelTurn.Parts)
+	}
+	if got := len([]rune(modelTurn.Parts[0].Text)); got != antiCensorHistoryMaxThoughtRunes {
+		t.Fatalf("trimmed thought runes = %d, want %d", got, antiCensorHistoryMaxThoughtRunes)
+	}
+
+	// reasoning_effort=none 或 thinking_budget=0 时不注入历史 Thought
+	zero := int64(0)
+	for _, cfg := range []GenerationConfig{{ReasoningEffort: "none"}, {ThinkingBudget: &zero}} {
+		noThink, err := buildAntiCensorRequest(GenerateRequest{
+			Model:    "gemini-3.8-flash",
+			Contents: baseContents,
+			Config:   cfg,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(noThink.Contents[3].Parts) != 1 || noThink.Contents[3].Parts[0].Thought {
+			t.Fatalf("cfg %+v should not inject history thought, got %+v", cfg, noThink.Contents[3].Parts)
+		}
 	}
 }
 

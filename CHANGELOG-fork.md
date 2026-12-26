@@ -1,5 +1,12 @@
 # Fork 变更记录
 
+## v0.4.2-uncut.2（2026-12-26）
+
+- **修复 `-uncut` 多轮对话思考链缺失问题**：
+  - 为最近 3 轮历史 `assistant` 工具调用前保留（截断至 300 字符）或补入简洁 `Thought` part（当显式指定 `reasoning_effort=none` 或 `thinking_budget=0` 时不注入），打破 Gemini 3.x 在连续无思考工具调用链中跳过思考阶段的上下文惯性。
+  - 调整 `antiCensorDirective` 与 `antiCensorReminder`，明确先正常进行内部思考再通过 `emit_complete_response` 并行分段输出。
+  - 端到端实测 `gemini-3.8-flash-uncut`（low/medium/high）、`gemini-3.1-pro-preview-uncut(medium)` 与 `gemini-helium-uncut(medium)` 多轮思考链与分段流式均恢复稳定。
+
 ## v0.4.2-uncut.1（2026-12-26）
 
 - **基线升级至上游 `v0.4.2`**：
