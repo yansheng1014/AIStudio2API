@@ -1,5 +1,13 @@
 # Fork 变更记录
 
+## v0.4.2-uncut.1（2026-12-26）
+
+- **基线升级至上游 `v0.4.2`**：
+  - 支持模型组（`MODEL_GROUPS`）按优先级同账号先降级再换号、用量页按「账号 × 模型」预估每日剩余额度与耗尽时间、自定义 Camoufox 来源（`CAMOUFOX_PATH` / `CAMOUFOX_VERSION`）、Google 搜索额度独立冷却、Live 长会话自动续接、`gemini-helium` 计费、函数名自动兼容改写及新账号条款/验证状态自动核验。
+- **`-uncut` 与模型组协同支持**：支持模型组名加 `-uncut` 或组内成员带 `-uncut`，`CountTokens` 与 `Generate` 均正确剥离后缀并传递 `AntiCensor`。
+- **手机端控制台布局修复**：为 [App.vue](web/src/App.vue) 与 [SettingsPanel.vue](web/src/components/SettingsPanel.vue) 中包含 `.sr-only` 的状态圆点补充 `relative`，修复移动端横向视口撑宽与内容挤压在左半屏的问题。
+- 完整保留 `WAA_HEAP_MB` SpiderMonkey 堆上限配置、`-uncut` 抗截断分段流式、文件上传、预算型思考强度映射与智能内存清理能力。
+
 ## v0.4.1-uncut.1（2026-12-19）
 
 - **基线升级至上游 `v0.4.1`**：
