@@ -24,12 +24,12 @@
 
 </div>
 
-> **Enhanced personal fork of [Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API) (`v0.4.2-uncut.1`, based on upstream `v0.4.2`)**
+> **Enhanced personal fork of [Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API) (`v0.4.2-uncut.3`, based on upstream `v0.4.2`)**
 >
 > Key additions on top of upstream v0.4.2 (see [FORK.md](FORK.md) and [CHANGELOG-fork.md](CHANGELOG-fork.md)):
-> - **`-uncut` Anti-Truncation & Low-Latency Chunked Streaming** ([docs/uncut.md](docs/uncut.md)): Exposes `-uncut` aliases for function-calling chat models across OpenAI, Responses, Anthropic, and Gemini APIs; supports both `model-uncut(effort)` and `model(effort)-uncut` thinking suffixes; delivers low-latency parallel short chunks (~60–120 chars), `more=true` auto-continuation, balanced history splitting, early plain-text fallback streaming, and **user file/multimodal uploads (images, PDFs, documents, audio, video)**.
-> - **Thinking Effort & Stability Fixes**: Maps all `reasoning_effort` levels to `thinkingBudget` on budget-only models (e.g., Gemini 2.5), fixes `-uncut` `CountTokens`, isolates `turn_store` state, and protects trailing stream errors.
-> - **Smart Memory Cleanup** ([docs/smart-cleanup.md](docs/smart-cleanup.md)): Automatic Go heap GC/FreeOSMemory and cgroup high-watermark idle worker reclamation.
+> - **`-uncut` Anti-Truncation & Low-Latency Chunked Streaming** ([docs/uncut.md](docs/uncut.md)): Exposes `-uncut` aliases for function-calling chat models across OpenAI, Responses, Anthropic, and Gemini APIs; works seamlessly with `model-uncut(effort)`, `model(effort)-uncut`, and `MODEL_GROUPS`; delivers parallel short chunks (~60–120 chars), `more=true` auto-continuation (with plain-text fallback protection), balanced history splitting, strict think-then-answer streaming, and **user file/multimodal uploads (images, PDFs, documents, audio, video)**.
+> - **Thinking Effort, Mobile UI & Stability Fixes**: Preserves/injects recent history `Thought` parts to prevent multi-turn thinking drops on Gemini 3.x `-uncut`, maps all `reasoning_effort` levels on budget-only models, fixes `-uncut` `CountTokens`, isolates `turn_store` state, and fixes mobile Web UI horizontal viewport overflow.
+> - **Smart Memory Cleanup & Low-Memory Support** ([docs/smart-cleanup.md](docs/smart-cleanup.md)): Supports `WAA_HEAP_MB` to cap SpiderMonkey heap size, plus automatic Go heap GC/FreeOSMemory and cgroup high-watermark idle worker reclamation.
 > - **Linux ARM64 Static Build CI**: Ready-to-run [`.github/workflows/build-arm64.yml`](.github/workflows/build-arm64.yml) producing static binaries and `aistudio.test`.
 
 <table>
