@@ -875,7 +875,7 @@ async function saveConfig(): Promise<void> {
               <span
                 v-if="sectionChanged(item)"
                 v-tooltip="t('settings.unsavedSection')"
-                class="h-1.5 w-1.5 rounded-full bg-gray-400"
+                class="relative h-1.5 w-1.5 rounded-full bg-gray-400"
                 ><span class="sr-only">{{ t('settings.unsavedSection') }}</span></span
               >
             </button>

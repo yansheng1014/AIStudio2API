@@ -474,7 +474,7 @@ onUnmounted(() => {
           <span
             v-if="item.id === 'version' && update?.available"
             v-tooltip="t('version.available').replace('{version}', update.latest!)"
-            class="size-2 shrink-0 rounded-full bg-amber-400 md:ml-auto"
+            class="relative size-2 shrink-0 rounded-full bg-amber-400 md:ml-auto"
             ><span class="sr-only">{{
               t('version.available').replace('{version}', update.latest!)
             }}</span></span
@@ -482,7 +482,7 @@ onUnmounted(() => {
           <span
             v-else-if="item.id === 'settings' && settingsUnsaved"
             v-tooltip="t('settings.unsavedBar')"
-            class="size-2 shrink-0 rounded-full bg-amber-400 md:ml-auto"
+            class="relative size-2 shrink-0 rounded-full bg-amber-400 md:ml-auto"
             ><span class="sr-only">{{ t('settings.unsavedBar') }}</span></span
           >
         </button>
